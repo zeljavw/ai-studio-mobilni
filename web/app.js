@@ -1,7 +1,7 @@
-import "./gpu-diag.js?v=9";
-import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=9";
+import "./gpu-diag.js?v=10";
+import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=10";
 
-const APP_VERSION = "9";
+const APP_VERSION = "10";
 const CHROME = (/Chrome\/([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?", ANDROID = (/Android ([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?";
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const store = {
@@ -76,6 +76,8 @@ let webllm = null, engine = null, loadedId = "", gpu = { ok: false, f16: false, 
 const FAMILIES = [/^gemma-2-2b-it/, /^Qwen3\.5-(2B|4B)/, /^Qwen3-(1\.7B|4B)/, /^Llama-3\.2-(1B|3B)-Instruct/, /^Phi-4-mini/, /^SmolLM3/, /^Qwen2\.5-(1\.5B|3B)-Instruct/];
 const THINKERS = /^(Qwen3|MiniCPM5)/;
 const CPU_MODELS = [
+  { id: "cpu-gemma3-4b", label: "Gemma 3 4B (procesor)", mb: 2490, url: "https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf", note: "Veći i pametniji; najbolji izbor za hrvatski. Sporiji (oko dvostruko od Gemme 2).", noSystem: true },
+  { id: "cpu-qwen3-4b", label: "Qwen3 4B (procesor)", mb: 2500, url: "https://huggingface.co/lmstudio-community/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", note: "Veći i pametniji; jak u činjenicama i računanju, hrvatski je malo slabiji od Gemme 3." },
   { id: "cpu-llama-1b", label: "Llama 3.2 1B (procesor)", mb: 808, url: "https://huggingface.co/lmstudio-community/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf", note: "Najmanji i najbrži, ali na hrvatskom često piše gluposti." },
   { id: "cpu-qwen-1.5b", label: "Qwen2.5 1.5B (procesor)", mb: 1120, url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf", note: "Srednje brz; hrvatski je slabiji od Gemme." },
   { id: "cpu-gemma-2b", label: "Gemma 2 2B (procesor)", mb: 1710, url: "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf", note: "Najbolji hrvatski, ali najsporiji.", noSystem: true },
@@ -256,7 +258,7 @@ async function createEngine(m, onProgress) {
     // bez radnika: model radi u glavnoj niti (sučelje je tijekom odgovora malo manje glatko, ali neki telefoni tako ne padaju)
     engine = await lib.CreateMLCEngine(m.model_id, { initProgressCallback: onProgress });
   } else {
-    worker = new Worker(new URL("./llm-worker.js?v=9", import.meta.url), { type: "module" });
+    worker = new Worker(new URL("./llm-worker.js?v=10", import.meta.url), { type: "module" });
     engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: onProgress });
   }
   loadedId = m.model_id; loadedModel = m;

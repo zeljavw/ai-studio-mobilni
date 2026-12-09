@@ -205,7 +205,7 @@ with sync_playwright() as p:
     page.click("#newChat"); page.evaluate("()=>{window.__abort=1}")
     ask(page, "test dvostruke greške")
     err = page.inner_text("#messages .err") if page.locator("#messages .err").count() else ""
-    check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Provjera grafike" in err and "mapAsync" in err and "(v9" in err, err)
+    check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Provjera grafike" in err and "mapAsync" in err and "(v10" in err, err)
     check("kod gubitka uređaja nema ponovnog pokretanja modela", page.evaluate("()=>window.__loads") == loads + 1, page.evaluate("()=>window.__loads"))
     check("poruka sadrži razlog koji je javila grafika", "out of memory" in err, err)
     check("nakon ponovljene greške model se označava neučitanim", not page.evaluate("()=>document.querySelector('#modelChip').classList.contains('on')"))
@@ -216,7 +216,7 @@ with sync_playwright() as p:
     # provjera grafike i osvježavanje
     page.click('.tab[data-view=settings]')
     info = page.inner_text("#deviceInfo")
-    check("postavke prikazuju verziju 9", "Verzija aplikacije: 9" in info, info)
+    check("postavke prikazuju verziju 10", "Verzija aplikacije: 10" in info, info)
     check("gumbi Provjera grafike i Osvježi aplikaciju postoje", page.is_visible("#gpuTest") and page.is_visible("#refreshApp"))
     page.click("#gpuTest"); wait_text(page, "#gpuTestOut", "Gotovo")
     out = page.inner_text("#gpuTestOut")
@@ -321,7 +321,7 @@ with sync_playwright() as p:
     check("odabir pogona postoji", page.is_visible("#backend"))
     page.select_option("#backend", "cpu"); time.sleep(0.6)
     opts = page.eval_on_selector_all("#modelSel option", "o=>o.map(x=>x.textContent)")
-    check("CPU način nudi tri modela", len(opts) == 3 and all("procesor" in o for o in opts), opts)
+    check("CPU način nudi pet modela", len(opts) == 5 and all("procesor" in o for o in opts), opts)
     check("CPU način skriva postavke za grafiku", not page.is_visible("#compat") and not page.is_visible("#saveMem") and not page.is_visible("#mainThread"))
     check("savjet o brzini CPU načina", "sporiji" in page.inner_text("#modelInfo"), page.inner_text("#modelInfo"))
     page.click("#loadModel"); page.wait_for_function("()=>document.querySelector('#modelChip').classList.contains('on')", timeout=8000)
