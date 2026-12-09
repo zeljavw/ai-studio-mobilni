@@ -1,7 +1,7 @@
 import "./gpu-diag.js?v=11";
 import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=11";
 
-const APP_VERSION = "14";
+const APP_VERSION = "15";
 const CHROME = (/Chrome\/([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?", ANDROID = (/Android ([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?";
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const store = {
@@ -534,7 +534,7 @@ function lock() { $("#loadModel").disabled = loading || busy || !ready(); $("#to
 /* ---------------- online AI (po želji; uvijek tek nakon pitanja "Poslati ovo online AI-ju?") ---------------- */
 const PROVIDERS = {
   groq: { name: "Groq", base: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
-  gemini: { name: "Google Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-flash-latest" },
+  gemini: { name: "Google Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "auto" },
   openrouter: { name: "OpenRouter", base: "https://openrouter.ai/api/v1", model: "meta-llama/llama-3.3-70b-instruct" },
   custom: { name: "Druga usluga", base: "", model: "" },
 };
@@ -554,7 +554,7 @@ const onlineList = () => { const st = onlState(); return Object.keys(PROVIDERS).
 const provName = c => (PROVIDERS[c.prov] || PROVIDERS.custom).name;
 const dayKey = (d = new Date()) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 const estTok = n => Math.ceil(n / 3.5);
-const todayReq = (prov, model) => (((store.get("onusage", {})[prov] || {})[dayKey()] || {})[model] || {}).r || 0;
+const todayReq = (prov, model) => { const d = (store.get("onusage", {})[prov] || {})[dayKey()] || {}; return model === "auto" ? Object.values(d).reduce((a, m) => a + (m.r || 0), 0) : (d[model] || {}).r || 0; };
 /** Bilježi jedan poziv usluzi (samo brojke na ovom telefonu; tekst pitanja se ne sprema). */
 function trackUse(cfg, o) {
   const u = store.get("onusage", {}), pv = (u[cfg.prov] = u[cfg.prov] || {}), d = (pv[dayKey()] = pv[dayKey()] || {});
@@ -646,10 +646,12 @@ async function onlineChat(cfg, messages, onText, signal) {
     throw new Error("Nema veze s uslugom (ili usluga ne dopušta pozive iz preglednika).");
   }
   if (!res.ok) {
-    let t = ""; try { t = (await res.text()).slice(0, 200); } catch { /* ništa */ }
+    let t = ""; try { t = (await res.text()).slice(0, 600); } catch { /* ništa */ }
+    let detail = t; try { let j = JSON.parse(t); if (Array.isArray(j)) j = j[0]; detail = (j && j.error && j.error.message) || (j && j.message) || t; } catch { /* nije JSON */ }
+    detail = String(detail).replace(/\s+/g, " ").slice(0, 260);
     trackUse(cfg, { fail: true, status: res.status });
     throw Object.assign(new Error(res.status === 401 || res.status === 403 ? "Usluga nije prihvatila ključ (" + res.status + "). Provjerite ključ u Postavkama." :
-      res.status === 429 ? "Usluga javlja ograničenje zahtjeva ili potrošnje (429). Pokušajte kasnije" + (onlineList().length > 1 ? " ili prebacite uslugu gumbom iznad polja za poruku." : ".") :
+      res.status === 429 ? "Usluga javlja ograničenje zahtjeva ili potrošnje (429). Pokušajte kasnije" + (onlineList().length > 1 ? " ili prebacite uslugu gumbom iznad polja za poruku." : ".") + (detail ? "\n\nPoruka usluge: " + detail : "") :
       res.status === 404 ? "Usluga ne poznaje model ili adresu (404). Provjerite model u Postavkama (gumb za popis modela)." : "Greška usluge " + res.status + ": " + t), { status: res.status });
   }
   const reader = res.body.getReader(), dec = new TextDecoder();
@@ -697,9 +699,29 @@ function offerOnline(box, text, history, reason, fresh) {
   card.querySelector('[data-a="yes"]').onclick = () => { card.remove(); runOnline(text, history, fresh); };
   box.appendChild(card); toEnd();
 }
+/** Automatski odabir: za Google Gemini model "auto" znači najnoviji "flash" s popisa koji usluga trenutno nudi (popis se sprema 12 sati; šalje se samo ključ). */
+const verCmp = (a, b) => { const x = a.split(".").map(Number), y = b.split(".").map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (y[i] || 0) - (x[i] || 0); if (d) return d; } return 0; };
+function pickLatestFlash(ids) {
+  const bad = /image|tts|embed|live|audio|vision|preview|exp|thinking|robot|computer|aqa|imagen|veo|gemma|learnlm|lite|native|dialog|customtools/i;
+  const c = ids.filter(i => /^gemini-[\d.]+-flash(-\d+)?$/i.test(i) && !bad.test(i));
+  c.sort((a, b) => verCmp(a.match(/^gemini-([\d.]+)/)[1], b.match(/^gemini-([\d.]+)/)[1]) || a.length - b.length);
+  return c[0] || null;
+}
+async function resolveModel(cfg) {
+  if (cfg.model !== "auto") return cfg.model;
+  if (cfg.prov !== "gemini") throw new Error("Automatski odabir modela radi samo za Google Gemini. Upišite naziv modela u Postavkama.");
+  const key = cfg.prov + "|" + cfg.base, cache = store.get("onauto", {});
+  if (cache[key] && Date.now() - cache[key].t < 12 * 3600e3) return cache[key].id;
+  let r; try { r = await fetch(cfg.base + "/models", { headers: { Authorization: "Bearer " + cfg.key } }); } catch { throw new Error("Nema veze s uslugom (ili usluga ne dopušta pozive iz preglednika)."); }
+  if (!r.ok) throw Object.assign(new Error("Popis modela nije dohvaćen (greška " + r.status + "). Provjerite ključ u Postavkama."), { status: r.status === 404 ? 0 : r.status });
+  const ids = ((await r.json()).data || []).map(m => String(m.id || "").replace(/^models\//, "")).filter(Boolean);
+  const id = pickLatestFlash(ids) || "gemini-flash-latest";
+  cache[key] = { id, t: Date.now() }; store.set("onauto", cache); return id;
+}
+const forgetAuto = cfg => { const c = store.get("onauto", {}); delete c[cfg.prov + "|" + cfg.base]; store.set("onauto", c); };
 /** Kod 404 (zastarjeli naziv modela): gumb dohvaća popis modela od usluge i nudi nekoliko naziva za dodir. Šalje se samo ključ, ne pitanje. */
-function addModelFix(bubble, cfg) {
-  const row = mk("div", null, "fixrow"), b = mk("button", "Pronađi model koji radi", "btn"); b.type = "button";
+function addModelFix(bubble, cfg, fix429) {
+  const row = mk("div", null, "fixrow"), b = mk("button", fix429 ? "Odaberi drugi model" : "Pronađi model koji radi", "btn"); b.type = "button";
   b.onclick = async () => {
     b.disabled = true; b.textContent = "Tražim…";
     try {
@@ -709,9 +731,11 @@ function addModelFix(bubble, cfg) {
       const good = ids.filter(i => /flash|lite|mini|instant|versatile/i.test(i) && !/image|tts|embed|live|audio|vision|preview|exp/i.test(i));
       const pick = (good.length ? good : ids).slice(0, 6);
       row.replaceChildren(mk("div", pick.length ? "Dodirnite model koji želite koristiti:" : "Usluga nije vratila popis modela.", "hint"));
+      if (cfg.prov === "gemini") pick.unshift("auto");
       for (const id of pick) {
-        const c = mk("button", id, "chipbtn"); c.type = "button";
-        c.onclick = () => { const st = onlState(); if (st.list[cfg.prov]) { st.list[cfg.prov].model = id; onlSave(st); } fillOnlineForm(true); applyMode(); row.replaceChildren(mk("div", "Model je postavljen: " + id + ". Pošaljite pitanje ponovno.", "hint")); };
+        const label = id === "auto" ? "Automatski (najnoviji)" : id;
+        const c = mk("button", label, "chipbtn"); c.type = "button";
+        c.onclick = () => { const st = onlState(); if (st.list[cfg.prov]) { st.list[cfg.prov].model = id; onlSave(st); } fillOnlineForm(true); applyMode(); row.replaceChildren(mk("div", "Model je postavljen: " + label + ". Pošaljite pitanje ponovno.", "hint")); };
         row.appendChild(c);
       }
     } catch (e) { row.replaceChildren(mk("div", "Popis modela nije dohvaćen: " + (e.message || e), "hint")); }
@@ -723,21 +747,23 @@ async function runOnline(text, history, fresh) {
   const out = botBox(), bubble = out.querySelector(".bubble");
   bubble.innerHTML = '<div class="typing" aria-label="Čekam odgovor"><span></span><span></span><span></span></div>';
   toEnd(); setBusy(true); onlineAbort = new AbortController();
-  let answer = "";
+  let answer = "", eff = cfg;
   try {
-    answer = (await onlineChat(cfg, buildMessages(history, text, ONLINE_BUDGET), t => { answer = t; const follow = atEnd(); bubble.innerHTML = markdown(t); if (follow) toEnd(); }, onlineAbort.signal)).trim();
+    eff = { ...cfg, model: await resolveModel(cfg) };
+    answer = (await onlineChat(eff, buildMessages(history, text, ONLINE_BUDGET), t => { answer = t; const follow = atEnd(); bubble.innerHTML = markdown(t); if (follow) toEnd(); }, onlineAbort.signal)).trim();
     if (!answer) throw new Error("Usluga nije dala odgovor.");
   } catch (e) {
     if (!(e && e.name === "AbortError" && answer)) {
       bubble.innerHTML = ""; const err = document.createElement("div"); err.className = "err"; err.textContent = String(e && e.message || e); bubble.appendChild(err);
-      if (e && e.status === 404) addModelFix(bubble, cfg);
+      if (e && e.status === 404 && cfg.model === "auto") forgetAuto(cfg);
+      if (e && (e.status === 404 || e.status === 429)) addModelFix(bubble, cfg, e.status === 429);
       setBusy(false); onlineAbort = null; return;
     }
   }
   onlineAbort = null;
   bubble.innerHTML = markdown(answer);
   addActions(out, answer);
-  const tag = document.createElement("span"); tag.textContent = "Odgovorio online AI (" + provName(cfg) + ")"; out.querySelector(".meta").appendChild(tag);
+  const tag = document.createElement("span"); tag.textContent = "Odgovorio online AI (" + provName(cfg) + (cfg.model === "auto" ? ", " + eff.model : "") + ")"; out.querySelector(".meta").appendChild(tag);
   const last = chat.messages[chat.messages.length - 2];
   if (!fresh && last && last.role === "user" && last.text === text) chat.messages[chat.messages.length - 1] = { role: "assistant", text: answer, online: true };
   else { if (!chat.messages.length) chat.title = titleFrom(text); chat.messages.push({ role: "user", text }, { role: "assistant", text: answer, online: true }); }

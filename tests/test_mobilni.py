@@ -205,7 +205,7 @@ with sync_playwright() as p:
     page.click("#newChat"); page.evaluate("()=>{window.__abort=1}")
     ask(page, "test dvostruke greške")
     err = page.inner_text("#messages .err") if page.locator("#messages .err").count() else ""
-    check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Provjera grafike" in err and "mapAsync" in err and "(v14" in err, err)
+    check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Provjera grafike" in err and "mapAsync" in err and "(v15" in err, err)
     check("kod gubitka uređaja nema ponovnog pokretanja modela", page.evaluate("()=>window.__loads") == loads + 1, page.evaluate("()=>window.__loads"))
     check("poruka sadrži razlog koji je javila grafika", "out of memory" in err, err)
     check("nakon ponovljene greške model se označava neučitanim", not page.evaluate("()=>document.querySelector('#modelChip').classList.contains('on')"))
@@ -216,7 +216,7 @@ with sync_playwright() as p:
     # provjera grafike i osvježavanje
     page.click('.tab[data-view=settings]')
     info = page.inner_text("#deviceInfo")
-    check("postavke prikazuju verziju 14", "Verzija aplikacije: 14" in info, info)
+    check("postavke prikazuju verziju 15", "Verzija aplikacije: 15" in info, info)
     check("gumbi Provjera grafike i Osvježi aplikaciju postoje", page.is_visible("#gpuTest") and page.is_visible("#refreshApp"))
     page.click("#gpuTest"); wait_text(page, "#gpuTestOut", "Gotovo")
     out = page.inner_text("#gpuTestOut")
@@ -353,18 +353,22 @@ with sync_playwright() as p:
 
     # ---- 2d. online AI (uvijek uz pitanje, ništa se ne šalje bez potvrde)
     ctx, page, errors = new_page(browser, URL)
-    reqs = []; state = {"fail": False}
+    reqs = []; state = {"fail": False, "models_calls": 0}
     def online_handler(route, request):
         cors = {"access-control-allow-origin": "*", "access-control-allow-headers": "authorization,content-type", "access-control-allow-methods": "GET,POST,OPTIONS"}
         if request.method == "OPTIONS": return route.fulfill(status=204, headers=cors)
-        if request.url.endswith("/models"): return route.fulfill(status=200, headers=cors, content_type="application/json", body=json.dumps({"data": [{"id": "m1"}, {"id": "models/m2"}]}))
+        if request.url.endswith("/models"):
+            state["models_calls"] += 1
+            ids = state.get("ids") or ["m1", "models/m2"]
+            return route.fulfill(status=200, headers=cors, content_type="application/json", body=json.dumps({"data": [{"id": i} for i in ids]}))
         reqs.append((request.headers.get("authorization"), json.loads(request.post_data)))
-        if state.get("code"): return route.fulfill(status=state["code"], headers=cors, content_type="application/json", body="{}")
+        if state.get("code"): return route.fulfill(status=state["code"], headers=cors, content_type="application/json", body=json.dumps({"error": {"message": "Quota exceeded for model, limit: 0"}}))
         if state["fail"]: return route.fulfill(status=401, headers=cors, content_type="application/json", body="{}")
         sse = "".join("data: " + json.dumps({"choices": [{"delta": {"content": c}}]}) + "\n\n" for c in ["Online ", "odgovor ", "je točan."]) + "data: [DONE]\n\n"
         route.fulfill(status=200, headers=cors, content_type="text/event-stream", body=sse)
     ctx.route("https://api.example.test/**", online_handler)
     ctx.route("https://api.groq.com/**", online_handler)
+    ctx.route("https://generativelanguage.googleapis.com/**", online_handler)
     page.click('.tab[data-view=settings]')
     check("online AI: odjeljak postoji i nije postavljen", page.is_visible("#onlinePanel") and "nije postavljen" in page.inner_text("#onStatus"), page.inner_text("#onStatus"))
     page.click("#loadModel"); page.wait_for_function("()=>document.querySelector('#modelChip').classList.contains('on')", timeout=8000)
@@ -376,7 +380,7 @@ with sync_playwright() as p:
     saved = page.evaluate("()=>{const o=JSON.parse(localStorage.getItem('onlines'));return o&&o.list.custom}")
     check("online AI se sprema", saved and saved["key"] == "tajni-kljuc" and saved["model"] == "test-model", saved)
     check("polje s ključem se prazni nakon spremanja", page.input_value("#onKey") == "")
-    page.click("#onModelsBtn"); time.sleep(0.6)
+    page.click("#onModelsBtn"); page.wait_for_function("()=>document.querySelectorAll('#onModels option').length>0", timeout=5000)
     models = page.eval_on_selector_all("#onModels option", "o=>o.map(x=>x.value)")
     check("popis modela se dohvaća", models == ["m1", "m2"], models)
     check("dohvat popisa ne šalje razgovor", len(reqs) == 0)
@@ -510,6 +514,31 @@ with sync_playwright() as p:
     page.select_option("#onProv", "groq")
     page.click("#onClear"); time.sleep(0.3)
     check("brisanje zadnjeg ključa sakriva traku", page.is_hidden("#modeBar") and page.evaluate("()=>localStorage.getItem('onlines')") is None)
+    # ---- Gemini: automatski najnoviji model
+    state["ids"] = ["gemini-2.5-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.6-flash-image", "gemini-3.6-flash-lite", "gemini-3.5-pro", "embedding-001", "gemini-3.8-flash-preview", "gemini-3.10-flash"]
+    page.select_option("#onProv", "gemini")
+    check("Gemini je zadano na automatski model", page.input_value("#onModel") == "auto", page.input_value("#onModel"))
+    page.fill("#onKey", "kljuc-gemini"); page.click("#onSave"); time.sleep(0.3)
+    page.click('.tab[data-view=chat]'); page.click("#newChat"); page.click("#modeBtn"); page.click("#modeBtn")
+    m0 = state["models_calls"]; n0 = len(reqs)
+    page.fill("#input", "Pitanje za gemini"); page.click("#send"); wait_text(page, "#messages", "Online odgovor je točan."); idle()
+    check("auto: odabran je najnoviji flash (3.10, bez lite/image/preview)", reqs[n0][1]["model"] == "gemini-3.10-flash" and reqs[n0][0] == "Bearer kljuc-gemini", reqs[n0][1]["model"])
+    check("auto: odgovor je označen izabranim modelom", "gemini-3.10-flash" in page.inner_text("#messages .meta") or "gemini-3.10-flash" in page.inner_text("#messages"), page.inner_text("#messages")[-200:])
+    page.fill("#input", "Drugo pitanje"); page.click("#send"); idle(); time.sleep(0.4)
+    check("auto: popis modela se ne dohvaća svaki put", state["models_calls"] == m0 + 1 and len(reqs) == n0 + 2, (state["models_calls"] - m0, len(reqs) - n0))
+    check("auto: brojač u chatu zbraja zahtjeve", page.inner_text("#svcBtn") == "Google Gemini · danas 2", page.inner_text("#svcBtn"))
+    state["code"] = 404; page.fill("#input", "Pitanje uz 404 auto"); page.click("#send"); wait_text(page, "#messages", "(404)"); idle(); state["code"] = None
+    check("auto: 404 zaboravlja spremljeni model", page.evaluate("()=>Object.keys(JSON.parse(localStorage.getItem('onauto')||'{}')).length") == 0)
+    state["ids"] = ["gemini-4.0-flash", "gemini-3.10-flash"]
+    page.fill("#input", "Opet"); page.click("#send"); idle(); time.sleep(0.4)
+    check("auto: nakon 404 ponovno bira s popisa", reqs[-1][1]["model"] == "gemini-4.0-flash", reqs[-1][1]["model"])
+    state["code"] = 429; page.fill("#input", "Pitanje uz 429 auto"); page.click("#send"); wait_text(page, "#messages", "(429)"); idle(); state["code"] = None
+    err = page.inner_text("#messages .err:last-of-type") if False else page.eval_on_selector_all("#messages .err", "e=>e[e.length-1].textContent")
+    check("429 prikazuje poruku usluge", "Quota exceeded for model, limit: 0" in err, err)
+    check("429 nudi odabir drugog modela s automatskim izborom", page.locator("#messages .fixrow button:has-text('Odaberi drugi model')").count() == 1)
+    page.click("#messages .fixrow button:has-text('Odaberi drugi model')"); page.wait_for_selector("#messages .fixrow .chipbtn", timeout=5000)
+    check("popis počinje s Automatski (najnoviji)", page.eval_on_selector_all("#messages .fixrow .chipbtn", "b=>b[0].textContent") == "Automatski (najnoviji)", page.eval_on_selector_all("#messages .fixrow .chipbtn", "b=>b.map(x=>x.textContent)"))
+    page.click('.tab[data-view=settings]'); page.select_option("#onProv", "gemini"); page.click("#onClear"); time.sleep(0.3)
     page.select_option("#onProv", "custom"); page.fill("#onBase", "https://api.example.test/v1"); page.fill("#onModel", "test-model"); page.fill("#onKey", "tajni-kljuc"); page.click("#onSave"); time.sleep(0.2)
     page.click('.tab[data-view=settings]'); page.click("#onClear"); time.sleep(0.3)
     check("brisanje ključa sakriva prekidač i vraća zadani način", page.is_hidden("#modeBar") and page.evaluate("()=>localStorage.getItem('onmode')") is None)
