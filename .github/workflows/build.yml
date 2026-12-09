@@ -3,6 +3,9 @@ name: Izgradnja
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'tests/**'
   workflow_dispatch:
 
 permissions:
