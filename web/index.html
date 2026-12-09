@@ -10,9 +10,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<meta name="app-version" content="11">
-<link rel="stylesheet" href="themes.css?v=11">
-<link rel="stylesheet" href="style.css?v=11">
+<meta name="app-version" content="12">
+<link rel="stylesheet" href="themes.css?v=12">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -56,6 +56,10 @@
       <button class="btn primary" id="bannerBtn" type="button"></button>
     </div>
     <div class="composer-wrap">
+      <div class="modebar" id="modeBar" hidden>
+        <button class="chipbtn" id="modeBtn" type="button" aria-label="Tko odgovara"></button>
+        <span class="modehint" id="modeHint"></span>
+      </div>
       <div class="composer">
         <textarea id="input" rows="1" placeholder="Upišite poruku…" aria-label="Poruka" enterkeyhint="send"></textarea>
         <button class="round" id="send" type="button" aria-label="Pošalji"><svg><use href="#i-send"/></svg></button>
@@ -180,6 +184,6 @@
   <button class="tab" data-view="settings" type="button"><svg><use href="#i-gear"/></svg><span>Postavke</span></button>
 </nav>
 <div class="toast" id="toast" role="alert"></div>
-<script type="module" src="app.js?v=11"></script>
+<script type="module" src="app.js?v=12"></script>
 </body>
 </html>
