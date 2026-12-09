@@ -1,7 +1,8 @@
-import "./gpu-diag.js?v=6";
-import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=6";
+import "./gpu-diag.js?v=7";
+import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=7";
 
-const APP_VERSION = "6";
+const APP_VERSION = "7";
+const CHROME = (/Chrome\/([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?", ANDROID = (/Android ([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?";
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const store = {
   get(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
@@ -84,7 +85,8 @@ async function checkGpu() {
     let info = {};
     try { info = adapter.info || (adapter.requestAdapterInfo ? await adapter.requestAdapterInfo() : {}) || {}; } catch { /* nije bitno */ }
     const name = [info.vendor, info.architecture, info.device || info.description].filter(Boolean).join(" ");
-    return gpu = { ok: true, f16: adapter.features.has("shader-f16") && !store.get("compat", false), hasF16: adapter.features.has("shader-f16"), reason: "", limit: adapter.limits?.maxBufferSize || 0, storage: adapter.limits?.maxStorageBufferBindingSize || 0, name };
+    const driver = [info.description, info.device].filter(Boolean).join(" / ");
+    return gpu = { ok: true, f16: adapter.features.has("shader-f16") && !store.get("compat", false), hasF16: adapter.features.has("shader-f16"), reason: "", limit: adapter.limits?.maxBufferSize || 0, storage: adapter.limits?.maxStorageBufferBindingSize || 0, name, driver, subgroups: adapter.features.has("subgroups") };
   } catch (e) { return gpu = { ok: false, f16: false, reason: "WebGPU nije dostupan: " + (e.message || e) }; }
 }
 async function getWebllm() {
@@ -176,7 +178,7 @@ async function createEngine(m, onProgress) {
     // bez radnika: model radi u glavnoj niti (sučelje je tijekom odgovora malo manje glatko, ali neki telefoni tako ne padaju)
     engine = await lib.CreateMLCEngine(m.model_id, { initProgressCallback: onProgress });
   } else {
-    worker = new Worker(new URL("./llm-worker.js?v=6", import.meta.url), { type: "module" });
+    worker = new Worker(new URL("./llm-worker.js?v=7", import.meta.url), { type: "module" });
     engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: onProgress });
   }
   loadedId = m.model_id; loadedModel = m;
@@ -227,6 +229,7 @@ async function refreshSettings() {
   $("#modelStatus").textContent = !gpu.ok ? gpu.reason : engine ? "Učitan: " + label(loadedId) + ". Sve se računa na telefonu." : isCached ? "Model je već preuzet i radi bez interneta." : "Model još nije preuzet.";
   let info = `WebGPU: ${gpu.ok ? "da" + (gpu.f16 ? " (f16)" : " (bez f16)") : "ne"}\n${gpu.name ? "Grafika: " + gpu.name + "\n" : ""}${gpu.limit ? "Najveći međuspremnik: " + gb(gpu.limit / 1048576) + "\n" : ""}Memorija uređaja: ${navigator.deviceMemory ? "oko " + navigator.deviceMemory + " GB" : "nepoznato"}\n`;
   try { const e = await navigator.storage.estimate(); info += `Prostor preglednika: ${gb(e.usage / 1048576)} od ${gb(e.quota / 1048576)}\n`; } catch { /* ništa */ }
+  info += `Chrome ${CHROME}, Android ${ANDROID}\n${gpu.driver ? "Upravljački program: " + gpu.driver + "\n" : ""}`;
   info += `Verzija aplikacije: ${APP_VERSION} (stranica ${new URLSearchParams(location.search).get("v") || "-"})\nNačin rada modela: ${store.get("mainthread", false) ? "glavna nit" : "radnik"}\nInstalirano kao aplikacija: ${matchMedia("(display-mode: standalone)").matches ? "da" : "ne"}\nNa mreži: ${navigator.onLine ? "da" : "ne"}`;
   $("#deviceInfo").textContent = info;
 }
@@ -388,12 +391,15 @@ async function copyText(text) {
 }
 
 /** Šalje poruke modelu, vraća završni tekst. onText dobiva čist (već očišćen) tekst do sada. */
+let genStage = "";
 async function generate(messages, onText, modelId) {
   const body = { messages, stream: true, temperature: 0.2, max_tokens: 1024 };
   if (THINKERS.test(modelId)) body.extra_body = { enable_thinking: false };
   const stream = await engine.chat.completions.create(body);
   let raw = "", looped = false;
+  genStage = "upit poslan, ništa još nije stiglo";
   for await (const chunk of stream) {
+    genStage = "nakon " + raw.length + " znakova odgovora";
     const piece = chunk.choices?.[0]?.delta?.content || "";
     if (!piece) continue;
     raw += piece;
@@ -426,7 +432,7 @@ async function generateSafe(messages, onText, onStatus) {
 }
 const friendlyError = e => {
   const t = errText(e);
-  if (GPU_ERR.test(t)) return "Grafički procesor telefona prekida rad čim model počne odgovarati. Probajte: Postavke → „Provjera grafike“, zatim drugi model ili „Kompatibilni način“. Pošaljite mi ovaj tekst.\n\nTehnički podatak (v" + APP_VERSION + (store.get("mainthread", false) ? ", glavna nit" : ", radnik") + "): " + t.slice(0, 200) + (gpuLog.length ? "\nGrafika javlja: " + gpuLog.join(" | ").slice(0, 420) : "") + (gpu.name ? "\nGrafika: " + gpu.name : "");
+  if (GPU_ERR.test(t)) return "Grafički procesor telefona prekida rad čim model počne odgovarati. Probajte: Postavke → „Provjera grafike“, zatim drugi model ili „Kompatibilni način“. Pošaljite mi ovaj tekst.\n\nTehnički podatak (v" + APP_VERSION + (store.get("mainthread", false) ? ", glavna nit" : ", radnik") + "): " + t.slice(0, 200) + (gpuLog.length ? "\nGrafika javlja: " + gpuLog.join(" | ").slice(0, 420) : "") + (gpu.name ? "\nGrafika: " + gpu.name : "") + "\nChrome " + CHROME + ", Android " + ANDROID + (gpu.driver ? "\nUpravljački program: " + gpu.driver : "") + "\nPad: " + (genStage || "nepoznato");
   if (/memory|OOM|alloc/i.test(t)) return "Telefonu je ponestalo memorije. Učitajte manji model u Postavkama.\n\nTehnički podatak: " + t.slice(0, 200);
   return t;
 };
