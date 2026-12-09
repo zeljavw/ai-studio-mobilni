@@ -1,7 +1,7 @@
-import "./gpu-diag.js?v=7";
-import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=7";
+import "./gpu-diag.js?v=8";
+import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=8";
 
-const APP_VERSION = "7";
+const APP_VERSION = "8";
 const CHROME = (/Chrome\/([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?", ANDROID = (/Android ([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?";
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const store = {
@@ -75,6 +75,15 @@ $("#modelChip").onclick = () => show("settings");
 let webllm = null, engine = null, loadedId = "", gpu = { ok: false, f16: false, reason: "Provjeravam…" }, busy = false, loading = false;
 const FAMILIES = [/^gemma-2-2b-it/, /^Qwen3\.5-(2B|4B)/, /^Qwen3-(1\.7B|4B)/, /^Llama-3\.2-(1B|3B)-Instruct/, /^Phi-4-mini/, /^SmolLM3/, /^Qwen2\.5-(1\.5B|3B)-Instruct/];
 const THINKERS = /^(Qwen3|MiniCPM5)/;
+const CPU_MODELS = [
+  { id: "cpu-llama-1b", label: "Llama 3.2 1B (procesor)", mb: 808, url: "https://huggingface.co/lmstudio-community/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf", note: "Najmanji i najbrži; hrvatski je osrednji." },
+  { id: "cpu-qwen-1.5b", label: "Qwen2.5 1.5B (procesor)", mb: 1120, url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf", note: "Srednje brz; hrvatski je slabiji od Gemme." },
+  { id: "cpu-gemma-2b", label: "Gemma 2 2B (procesor)", mb: 1710, url: "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf", note: "Najbolji hrvatski, ali najsporiji.", noSystem: true },
+];
+const CPU_BY_ID = Object.fromEntries(CPU_MODELS.map(m => [m.id, m]));
+const CPU = () => store.get("backend", "gpu") === "cpu";
+const ready = () => CPU() || gpu.ok;                  // može li se model uopće pokrenuti u odabranom načinu
+const notReady = () => CPU() ? "" : gpu.reason;
 const BUDGET_CHARS = 6500;                       // koliko znakova razgovora šaljemo modelu (kontekst 4096 tokena)
 
 async function checkGpu() {
@@ -89,12 +98,54 @@ async function checkGpu() {
     return gpu = { ok: true, f16: adapter.features.has("shader-f16") && !store.get("compat", false), hasF16: adapter.features.has("shader-f16"), reason: "", limit: adapter.limits?.maxBufferSize || 0, storage: adapter.limits?.maxStorageBufferBindingSize || 0, name, driver, subgroups: adapter.features.has("subgroups") };
   } catch (e) { return gpu = { ok: false, f16: false, reason: "WebGPU nije dostupan: " + (e.message || e) }; }
 }
+let wllamaLib = null, cpuInfo = "";
+async function getWllama() {
+  if (!wllamaLib) wllamaLib = await import("./wllama/index.js");
+  return wllamaLib;
+}
+function newWllama(lib) { return new lib.Wllama({ default: "./wllama/wllama.wasm" }); }
+async function cpuModelCached(m) {
+  try { const lib = await getWllama(); return (await newWllama(lib).modelManager.getModels()).some(x => x.url === m.url); } catch { return false; }
+}
+/** Omot oko wllame s istim sučeljem kao WebLLM (chat.completions.create, unload, interruptGenerate), da ostatak aplikacije ne mora znati koji je pogon. */
+function cpuEngine(wllama, m) {
+  let abort = null;
+  return {
+    async unload() { try { await wllama.exit(); } catch { /* ništa */ } },
+    interruptGenerate() { try { abort && abort.abort(); } catch { /* ništa */ } },
+    chat: { completions: { async create(body) {
+      abort = new AbortController();
+      let messages = body.messages;
+      if (m.noSystem && messages[0] && messages[0].role === "system") {   // Gemma 2 nema sistemsku ulogu: uputa ide u prvu poruku korisnika
+        const [sys, ...rest] = messages;
+        const i = rest.findIndex(x => x.role === "user");
+        messages = rest.map((x, k) => k === i ? { ...x, content: sys.content + "\n\n" + x.content } : x);
+      }
+      const it = await wllama.createChatCompletion({ messages, stream: true, temperature: body.temperature, max_tokens: body.max_tokens, abortSignal: abort.signal });
+      return (async function* () {
+        try { for await (const chunk of it) yield chunk; }
+        catch (e) { if (!abort.signal.aborted) throw e; }
+      })();
+    } } },
+  };
+}
+async function createCpuEngine(m, onProgress) {
+  const lib = await getWllama();
+  const wllama = newWllama(lib);
+  const hc = navigator.hardwareConcurrency || 4;
+  await wllama.loadModelFromUrl(m.url, {
+    n_ctx: 4096, n_gpu_layers: 0, n_threads: Math.max(1, Math.min(6, hc - 2)),
+    progressCallback: ({ loaded, total }) => onProgress({ progress: total ? loaded / total : 0, text: "Preuzimam model… " + Math.round(loaded / 1048576) + " od " + Math.round(total / 1048576) + " MB" }),
+  });
+  cpuInfo = (wllama.isMultithread() ? "više niti (" + wllama.getNumThreads() + ")" : "jedna nit (sporo)") + (self.crossOriginIsolated ? "" : ", stranica nije izolirana");
+  return cpuEngine(wllama, m);
+}
 async function getWebllm() {
   if (!webllm) webllm = await import("./web-llm.js");
   return webllm;
 }
 const baseId = id => id.replace(/-1k$/, "");
-const label = id => baseId(id).replace(/-q\d+f\d+(_\d)?-MLC$/, "").replace(/-Instruct$/, "").replace(/-it$/, "");
+const label = id => CPU_BY_ID[id]?.label || baseId(id).replace(/-q\d+f\d+(_\d)?-MLC$/, "").replace(/-Instruct$/, "").replace(/-it$/, "");
 function candidates(lib) {
   const want = gpu.f16 ? /q4f16_1/ : /q4f32_1/;
   const out = new Map();
@@ -115,8 +166,20 @@ function chosen() {
   if (!entry) return null;
   return $("#saveMem").checked && entry.short ? entry.short : (entry.full || entry.short);
 }
+function applyBackendUI() {
+  $("#backend").value = CPU() ? "cpu" : "gpu";
+  $$(".gpuOnly").forEach(l => { l.hidden = CPU() || (l.querySelector("#compat") && !gpu.hasF16); });
+}
 async function fillModels() {
   await checkGpu();
+  applyBackendUI();
+  if (CPU()) {
+    list = CPU_MODELS.map(m => ({ key: m.id, full: { model_id: m.id, vram_required_MB: m.mb * 1.4, cpu: true, url: m.url, note: m.note, noSystem: m.noSystem } }));
+    const saved = store.get("cpumodel", {}), sel = $("#modelSel");
+    sel.replaceChildren(...list.map(e => { const o = document.createElement("option"); o.value = e.key; o.textContent = label(e.key) + " · " + gb(CPU_BY_ID[e.key].mb); return o; }));
+    sel.value = (list.find(e => e.key === saved.key) || list[0]).key;
+    showModelInfo(); return;
+  }
   if (!gpu.ok) return;
   try { list = candidates(await getWebllm()); } catch (e) { gpu = { ok: false, reason: "Ne mogu učitati biblioteku za model: " + (e.message || e) }; return; }
   const saved = store.get("model", {}), sel = $("#modelSel");
@@ -131,6 +194,7 @@ async function fillModels() {
 }
 function showModelInfo() {
   const m = chosen(); if (!m) { $("#modelInfo").textContent = ""; return; }
+  if (m.cpu) { $("#modelInfo").textContent = `Preuzimanje od oko ${gb(CPU_BY_ID[m.model_id].mb)} (jednom; preporučuje se Wi-Fi). Računa se na procesoru, pa je odgovor sporiji nego na grafici: nekoliko riječi u sekundi. ${m.note}`; return; }
   const mem = (navigator.deviceMemory || 0) * 1024, need = m.vram_required_MB || 0;
   let text = `Treba oko ${gb(need)} memorije za rad i preuzimanje od oko ${gb(need * 0.85)} (jednom; preporučuje se Wi-Fi).`;
   if (mem && need > mem * 0.55) text += " Ovaj model je vjerojatno pretežak za vaš telefon; probajte manji ili uključite štednju memorije.";
@@ -149,7 +213,13 @@ $("#compat").onchange = async () => {
   await unloadModel(); await fillModels(); showModelInfo(); refreshChip(); showBanner(); refreshSettings();
   toast($("#compat").checked ? "Kompatibilni način uključen. Preuzmite model u ovom obliku." : "Kompatibilni način isključen.", true);
 };
-$("#modelSel").onchange = $("#saveMem").onchange = () => { showModelInfo(); store.set("model", { key: $("#modelSel").value, save: $("#saveMem").checked }); refreshSettings(); };
+$("#modelSel").onchange = $("#saveMem").onchange = () => { showModelInfo(); store.set(CPU() ? "cpumodel" : "model", { key: $("#modelSel").value, save: $("#saveMem").checked }); refreshSettings(); };
+$("#backend").onchange = async () => {
+  if (busy || loading) { $("#backend").value = CPU() ? "cpu" : "gpu"; toast("Pričekajte da završi rad modela."); return; }
+  store.set("backend", $("#backend").value);
+  await unloadModel(); await fillModels(); refreshChip(); showBanner(); refreshSettings();
+  toast(CPU() ? "Model će se računati na procesoru. Preuzmite ga i učitajte." : "Model će se računati na grafičkom procesoru.", true);
+};
 
 function setChip(kind, text) {
   const chip = $("#modelChip"); chip.className = "status " + kind; $("#modelChipText").textContent = text;
@@ -162,15 +232,23 @@ function setProgress(fraction, text) {
 }
 function hideProgress() { for (const bar of ["#modelBar", "#bannerBar"]) $(bar).hidden = true; $("#modelProgress").textContent = ""; }
 
-async function cached(m) { try { return !!m && await (await getWebllm()).hasModelInCache(m.model_id); } catch { return false; } }
+async function cached(m) { if (m && m.cpu) return cpuModelCached(m); try { return !!m && await (await getWebllm()).hasModelInCache(m.model_id); } catch { return false; } }
 let worker = null, loadedModel = null;
 const gpuLog = [];   // što je grafika javila (prvi zapis je pravi uzrok, ostalo su posljedice)
 try { new BroadcastChannel("ai-studio-gpu").onmessage = e => { if (gpuLog.length < 6) gpuLog.push(e.data.kind + ": " + e.data.text); }; } catch { /* nije bitno */ }
 const deviceLost = () => gpuLog.some(x => /^lost/.test(x));
 /** Stvara novu radnju i učitava model (težine dolaze iz memorije preglednika). Stara radnja se gasi da se oslobodi grafički procesor. */
 async function createEngine(m, onProgress) {
-  const lib = await getWebllm();
   gpuLog.length = 0;
+  if (m.cpu) {
+    if (engine) { try { await engine.unload(); } catch { /* ništa */ } }
+    if (worker) { try { worker.terminate(); } catch { /* ništa */ } }
+    engine = null; loadedId = ""; worker = null;
+    engine = await createCpuEngine(m, onProgress);
+    loadedId = m.model_id; loadedModel = m;
+    return;
+  }
+  const lib = await getWebllm();
   if (engine) { try { await engine.unload(); } catch { /* ništa */ } }
   if (worker) { try { worker.terminate(); } catch { /* ništa */ } }
   engine = null; loadedId = ""; worker = null;
@@ -178,27 +256,27 @@ async function createEngine(m, onProgress) {
     // bez radnika: model radi u glavnoj niti (sučelje je tijekom odgovora malo manje glatko, ali neki telefoni tako ne padaju)
     engine = await lib.CreateMLCEngine(m.model_id, { initProgressCallback: onProgress });
   } else {
-    worker = new Worker(new URL("./llm-worker.js?v=7", import.meta.url), { type: "module" });
+    worker = new Worker(new URL("./llm-worker.js?v=8", import.meta.url), { type: "module" });
     engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: onProgress });
   }
   loadedId = m.model_id; loadedModel = m;
 }
 async function loadModel() {
   if (loading || busy) return false;
-  if (!gpu.ok) { toast(gpu.reason); return false; }
+  if (!ready()) { toast(notReady()); return false; }
   const m = chosen(); if (!m) { toast("Nema modela za ovaj uređaj."); return false; }
   loading = true; lock(); setChip("load", "Učitavam…");
   try {
     try { await navigator.storage?.persist?.(); } catch { /* nije bitno */ }
     setProgress(0, "Pripremam…"); showBanner();
-    await createEngine(m, r => setProgress(r.progress, r.text));
-    store.set("model", { key: $("#modelSel").value, save: $("#saveMem").checked });
+    await createEngine(m, r => { setProgress(r.progress, r.text); if (m.cpu && r.progress >= 1) { $("#modelProgress").textContent = "Učitavam model u memoriju… (može potrajati pola minute)"; } });
+    store.set(CPU() ? "cpumodel" : "model", { key: $("#modelSel").value, save: $("#saveMem").checked });
     toast("Model je spreman.", true);
     return true;
   } catch (e) {
     engine = null; loadedId = "";
     const text = String(e && e.message || e);
-    toast(/memory|OOM|device|lost|alloc/i.test(text) ? "Telefonu je ponestalo memorije. Odaberite manji model ili uključite štednju memorije." : "Model se nije učitao: " + text.slice(0, 220));
+    toast(m.cpu ? "Model se nije učitao: " + text.slice(0, 220) : /memory|OOM|device|lost|alloc/i.test(text) ? "Telefonu je ponestalo memorije. Odaberite manji model ili uključite štednju memorije." : "Model se nije učitao: " + text.slice(0, 220));
     return false;
   } finally { loading = false; hideProgress(); lock(); refreshChip(); showBanner(); refreshSettings(); }
 }
@@ -212,25 +290,29 @@ async function deleteModel() {
   if (loading) { toast("Pričekajte da završi učitavanje modela."); return; }
   if (!confirm("Obrisati preuzeti model s telefona? Za ponovno korištenje treba ga opet preuzeti.")) return;
   await unloadModel();
-  try { await (await getWebllm()).deleteModelAllInfoInCache(m.model_id); toast("Model je obrisan.", true); } catch (e) { toast("Brisanje nije uspjelo: " + (e.message || e)); }
+  try {
+    if (m.cpu) { const models = await newWllama(await getWllama()).modelManager.getModels(); for (const x of models) if (x.url === m.url) await x.remove(); }
+    else await (await getWebllm()).deleteModelAllInfoInCache(m.model_id);
+    toast("Model je obrisan.", true);
+  } catch (e) { toast("Brisanje nije uspjelo: " + (e.message || e)); }
   refreshSettings(); showBanner();
 }
 function refreshChip() {
   if (loading) return setChip("load", "Učitavam…");
   if (engine) return setChip("on", label(loadedId));
-  setChip(gpu.ok ? "" : "bad", gpu.ok ? "Model nije učitan" : "Nema WebGPU");
+  setChip(ready() ? "" : "bad", ready() ? "Model nije učitan" : "Nema WebGPU");
 }
 async function refreshSettings() {
   const m = chosen(), isCached = await cached(m);
   $("#loadModel").textContent = engine && m && loadedId === m.model_id ? "Model je učitan" : (isCached ? "Učitaj model" : "Preuzmi i učitaj");
-  $("#loadModel").disabled = loading || busy || !gpu.ok || (engine && m && loadedId === m.model_id);
+  $("#loadModel").disabled = loading || busy || !ready() || (engine && m && loadedId === m.model_id);
   $("#unloadModel").hidden = !engine; $("#deleteModel").hidden = !isCached;
   $("#unloadModel").disabled = $("#deleteModel").disabled = loading || busy;
-  $("#modelStatus").textContent = !gpu.ok ? gpu.reason : engine ? "Učitan: " + label(loadedId) + ". Sve se računa na telefonu." : isCached ? "Model je već preuzet i radi bez interneta." : "Model još nije preuzet.";
+  $("#modelStatus").textContent = !ready() ? notReady() : engine ? "Učitan: " + label(loadedId) + ". Sve se računa na telefonu." : isCached ? "Model je već preuzet i radi bez interneta." : "Model još nije preuzet.";
   let info = `WebGPU: ${gpu.ok ? "da" + (gpu.f16 ? " (f16)" : " (bez f16)") : "ne"}\n${gpu.name ? "Grafika: " + gpu.name + "\n" : ""}${gpu.limit ? "Najveći međuspremnik: " + gb(gpu.limit / 1048576) + "\n" : ""}Memorija uređaja: ${navigator.deviceMemory ? "oko " + navigator.deviceMemory + " GB" : "nepoznato"}\n`;
   try { const e = await navigator.storage.estimate(); info += `Prostor preglednika: ${gb(e.usage / 1048576)} od ${gb(e.quota / 1048576)}\n`; } catch { /* ništa */ }
   info += `Chrome ${CHROME}, Android ${ANDROID}\n${gpu.driver ? "Upravljački program: " + gpu.driver + "\n" : ""}`;
-  info += `Verzija aplikacije: ${APP_VERSION} (stranica ${new URLSearchParams(location.search).get("v") || "-"})\nNačin rada modela: ${store.get("mainthread", false) ? "glavna nit" : "radnik"}\nInstalirano kao aplikacija: ${matchMedia("(display-mode: standalone)").matches ? "da" : "ne"}\nNa mreži: ${navigator.onLine ? "da" : "ne"}`;
+  info += `Verzija aplikacije: ${APP_VERSION} (stranica ${new URLSearchParams(location.search).get("v") || "-"})\nNačin rada modela: ${CPU() ? "procesor" + (cpuInfo ? ", " + cpuInfo : "") : store.get("mainthread", false) ? "glavna nit" : "radnik"}\nStranica izolirana (niti): ${self.crossOriginIsolated ? "da" : "ne"}\nInstalirano kao aplikacija: ${matchMedia("(display-mode: standalone)").matches ? "da" : "ne"}\nNa mreži: ${navigator.onLine ? "da" : "ne"}`;
   $("#deviceInfo").textContent = info;
 }
 /* ---------------- osvježavanje i provjera grafike ---------------- */
@@ -349,7 +431,7 @@ async function showBanner() {
   banner.hidden = false;
   if (loading) { $("#bannerBtn").hidden = true; return; }
   $("#bannerBtn").hidden = false;
-  if (!gpu.ok) { $("#bannerText").textContent = gpu.reason; bannerMode = "settings"; $("#bannerBtn").textContent = "Pojedinosti"; return; }
+  if (!ready()) { $("#bannerText").textContent = notReady(); bannerMode = "settings"; $("#bannerBtn").textContent = "Pojedinosti"; return; }
   const m = chosen();
   if (await cached(m)) { $("#bannerText").textContent = "Model je preuzet. Učitajte ga da možete razgovarati."; bannerMode = "load"; $("#bannerBtn").textContent = "Učitaj model"; }
   else { $("#bannerText").textContent = "Prvo treba jednom preuzeti model (oko " + gb((m?.vram_required_MB || 2000) * 0.85) + ", bolje preko Wi-Fi-ja). Poslije radi bez interneta."; bannerMode = "settings"; $("#bannerBtn").textContent = "Odaberi i preuzmi model"; }
@@ -416,7 +498,7 @@ const errText = e => String(e && (e.name ? e.name + ": " : "") + (e && e.message
 async function generateSafe(messages, onText, onStatus) {
   try { return await generate(messages, onText, loadedId); }
   catch (e) {
-    if (!GPU_ERR.test(errText(e)) || !loadedModel) throw e;
+    if (!GPU_ERR.test(errText(e)) || !loadedModel || loadedModel.cpu) throw e;
     await new Promise(r => setTimeout(r, 400));   // da stigne javljanje o gubitku uređaja
     if (deviceLost()) { engine = null; loadedId = ""; refreshChip(); showBanner(); throw e; }   // pad upravljačkog programa: ponavljanje ne pomaže
     // drugi pokušaj: model se ponovno pokrene, ali u drugom načinu (radnik <-> glavna nit); ako ni to ne uspije, vraća se stari način
@@ -443,13 +525,13 @@ function setBusy(value) {
   $("#send").setAttribute("aria-label", value ? "Zaustavi" : "Pošalji");
   $("#send use").setAttribute("href", value ? "#i-stop" : "#i-send");
 }
-function lock() { $("#loadModel").disabled = loading || busy || !gpu.ok; $("#toolRun").disabled = busy || loading; }
+function lock() { $("#loadModel").disabled = loading || busy || !ready(); $("#toolRun").disabled = busy || loading; }
 
 async function send() {
   const text = $("#input").value.trim();
   if (!text || busy || loading) return;
   if (!engine) {
-    if (!gpu.ok) { toast(gpu.reason); show("settings"); return; }
+    if (!ready()) { toast(notReady()); show("settings"); return; }
     if (await cached(chosen())) { if (!await loadModel()) return; }
     else { toast("Prvo preuzmite model u Postavkama."); show("settings"); return; }
   }
@@ -541,7 +623,7 @@ async function runTool() {
   const text = $("#toolText").value.trim();
   if (!text || busy || loading) { if (!text) toast("Upišite ili zalijepite tekst."); return; }
   if (!engine) {
-    if (!gpu.ok) { toast(gpu.reason); show("settings"); return; }
+    if (!ready()) { toast(notReady()); show("settings"); return; }
     if (await cached(chosen())) { if (!await loadModel()) return; } else { toast("Prvo preuzmite model u Postavkama."); show("settings"); return; }
   }
   $("#toolOut").hidden = false; $("#toolOutText").innerHTML = '<div class="typing"><span></span><span></span><span></span></div>';
@@ -595,7 +677,12 @@ addEventListener("appinstalled", () => { $("#install").hidden = true; toast("Apl
 if ("serviceWorker" in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register("sw.js").catch(() => { /* aplikacija radi i bez toga */ });
-  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController && !busy && !loading) location.reload(); });
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // nova verzija ili prvi put (tada stranica tek nakon ponovnog učitavanja dobiva zaglavlja za višenitni rad)
+    if (busy || loading || !(hadController || !self.crossOriginIsolated)) return;
+    if (sessionStorage.getItem("sw-reloaded")) return;
+    sessionStorage.setItem("sw-reloaded", "1"); location.reload();
+  });
 }
 setTimeout(checkUpdate, 1500);
 addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdate(); });
@@ -604,5 +691,5 @@ addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdate()
   await fillModels();
   refreshChip(); await showBanner(); refreshSettings();
   // ako je model već preuzet, učitaj ga u pozadini da je spreman kad korisnik počne pisati
-  if (gpu.ok && await cached(chosen()) && store.get("autoload", true)) loadModel();
+  if (ready() && await cached(chosen()) && store.get("autoload", true)) loadModel();
 })();

@@ -34,6 +34,13 @@ jobs:
           tar xzf mlc-ai-web-llm-*.tgz
           cp package/lib/index.js web/web-llm.js
           cp package/LICENSE web/LICENSE-web-llm.txt
+          rm -rf package
+          npm pack @wllama/wllama@4.0.0
+          tar xzf wllama-wllama-*.tgz
+          mkdir -p web/wllama
+          cp package/esm/index.js web/wllama/index.js
+          cp package/esm/wasm/wllama.wasm web/wllama/wllama.wasm
+          cp package/LICENCE web/wllama/LICENSE.txt
       - name: Ikone
         run: |
           pip install pillow

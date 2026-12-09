@@ -55,6 +55,34 @@ export async function CreateWebWorkerMLCEngine(worker, id, opts) {
   };
 }
 """
+
+WLLAMA = r"""
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const KEY = "stub-cpu";
+const urls = () => JSON.parse(localStorage.getItem(KEY) || "[]");
+export class Wllama {
+  constructor(paths) { this.paths = paths; window.__cpuPaths = paths;
+    this.modelManager = { getModels: async () => urls().map(url => ({ url, remove: async () => localStorage.setItem(KEY, JSON.stringify(urls().filter(u => u !== url))) })) }; }
+  async loadModelFromUrl(url, p) {
+    window.__cpuParams = p; window.__cpuLoads = (window.__cpuLoads || 0) + 1;
+    for (const f of [0.3, 1]) { p.progressCallback({ loaded: f * 100e6, total: 100e6 }); await sleep(30); }
+    localStorage.setItem(KEY, JSON.stringify([...new Set([...urls(), url])]));
+  }
+  isMultithread() { return true; } getNumThreads() { return 6; }
+  async exit() { window.__cpuExits = (window.__cpuExits || 0) + 1; }
+  async createChatCompletion(o) {
+    window.__cpuMsgs = o.messages;
+    const text = window.__cpuReply || "Zagreb je glavni grad Hrvatske.";
+    return (async function* () {
+      for (let i = 0; i < text.length; i += 5) {
+        if (o.abortSignal && o.abortSignal.aborted) throw new DOMException("aborted", "AbortError");
+        await sleep(window.__slow ? 80 : 4);
+        yield { choices: [{ delta: { content: text.slice(i, i + 5) } }] };
+      }
+    })();
+  }
+}
+"""
 GPU = "Object.defineProperty(navigator,'gpu',{value:{requestAdapter:async()=>({features:new Set(['shader-f16']),limits:{maxBufferSize:4e9}})},configurable:true});"
 NOGPU = "Object.defineProperty(navigator,'gpu',{value:undefined,configurable:true});"
 
@@ -76,9 +104,10 @@ def check(name, cond, extra=""):
 
 def route_stub(ctx):
     ctx.route("**/web-llm.js", lambda r: r.fulfill(status=200, content_type="text/javascript", body=STUB))
+    ctx.route("**/wllama/index.js", lambda r: r.fulfill(status=200, content_type="text/javascript", body=WLLAMA))
 
-def new_page(browser, url, gpu=True, **kw):
-    ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True, locale="hr-HR", **kw)
+def new_page(browser, url, gpu=True, sw=False, **kw):
+    ctx = browser.new_context(service_workers="allow" if sw else "block", viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True, locale="hr-HR", **kw)
     route_stub(ctx)
     ctx.add_init_script(GPU if gpu else NOGPU)
     page = ctx.new_page()
@@ -176,7 +205,7 @@ with sync_playwright() as p:
     page.click("#newChat"); page.evaluate("()=>{window.__abort=1}")
     ask(page, "test dvostruke greške")
     err = page.inner_text("#messages .err") if page.locator("#messages .err").count() else ""
-    check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Provjera grafike" in err and "mapAsync" in err and "(v7" in err, err)
+    check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Provjera grafike" in err and "mapAsync" in err and "(v8" in err, err)
     check("kod gubitka uređaja nema ponovnog pokretanja modela", page.evaluate("()=>window.__loads") == loads + 1, page.evaluate("()=>window.__loads"))
     check("poruka sadrži razlog koji je javila grafika", "out of memory" in err, err)
     check("nakon ponovljene greške model se označava neučitanim", not page.evaluate("()=>document.querySelector('#modelChip').classList.contains('on')"))
@@ -187,7 +216,7 @@ with sync_playwright() as p:
     # provjera grafike i osvježavanje
     page.click('.tab[data-view=settings]')
     info = page.inner_text("#deviceInfo")
-    check("postavke prikazuju verziju 7", "Verzija aplikacije: 7" in info, info)
+    check("postavke prikazuju verziju 8", "Verzija aplikacije: 8" in info, info)
     check("gumbi Provjera grafike i Osvježi aplikaciju postoje", page.is_visible("#gpuTest") and page.is_visible("#refreshApp"))
     page.click("#gpuTest"); wait_text(page, "#gpuTestOut", "Gotovo")
     out = page.inner_text("#gpuTestOut")
@@ -276,7 +305,7 @@ with sync_playwright() as p:
     ctx.close()
 
     # ---- 2b. automatsko osvježavanje stare verzije
-    ctx = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True)
+    ctx = browser.new_context(service_workers="block", viewport={"width": 390, "height": 844}, is_mobile=True)
     route_stub(ctx); ctx.add_init_script(GPU)
     ctx.route(lambda u: "check=1" in u, lambda r: r.fulfill(status=200, content_type="text/html", body='<meta name="app-version" content="99">'))
     page = ctx.new_page(); page.goto(URL); page.wait_for_selector("#input")
@@ -286,14 +315,51 @@ with sync_playwright() as p:
     check("zastarjela stranica se sama osvježi kad postoji nova verzija", ok, page.url)
     ctx.close()
 
-    # ---- 3. rad bez mreže (service worker)
+    # ---- 2c. CPU način (wllama)
     ctx, page, errors = new_page(browser, URL)
+    page.click('.tab[data-view=settings]')
+    check("odabir pogona postoji", page.is_visible("#backend"))
+    page.select_option("#backend", "cpu"); time.sleep(0.6)
+    opts = page.eval_on_selector_all("#modelSel option", "o=>o.map(x=>x.textContent)")
+    check("CPU način nudi tri modela", len(opts) == 3 and all("procesor" in o for o in opts), opts)
+    check("CPU način skriva postavke za grafiku", not page.is_visible("#compat") and not page.is_visible("#saveMem") and not page.is_visible("#mainThread"))
+    check("savjet o brzini CPU načina", "sporiji" in page.inner_text("#modelInfo"), page.inner_text("#modelInfo"))
+    page.click("#loadModel"); page.wait_for_function("()=>document.querySelector('#modelChip').classList.contains('on')", timeout=8000)
+    prm = page.evaluate("()=>window.__cpuParams")
+    check("CPU model se učitava bez grafike", prm and prm["n_gpu_layers"] == 0 and prm["n_ctx"] == 4096, prm)
+    check("wllama dobiva putanju do wasma", page.evaluate("()=>window.__cpuPaths.default") == "./wllama/wllama.wasm")
+    check("zasebni WebLLM se ne učitava u CPU načinu", page.evaluate("()=>window.__loads||0") == 0)
+    page.click('.tab[data-view=chat]'); page.click("#newChat")
+    ask(page, "Koji je glavni grad Hrvatske?")
+    check("CPU model odgovara tokom", "Zagreb" in page.inner_text("#messages .msg.bot .bubble"), page.inner_text("#messages"))
+    check("CPU model dobiva sistemsku uputu", page.evaluate("()=>window.__cpuMsgs[0].role") == "system")
+    page.click("#newChat"); page.evaluate("()=>{window.__slow=1;window.__cpuReply='x '.repeat(200)}")
+    page.fill("#input", "dugo"); page.click("#send"); time.sleep(0.5); page.click("#send")
+    page.wait_for_function("()=>!document.querySelector('#send').classList.contains('stop')", timeout=8000)
+    check("zaustavljanje CPU odgovora radi bez greške", page.locator("#messages .err").count() == 0, page.inner_text("#messages")[:200])
+    page.evaluate("()=>{window.__slow=0;window.__cpuReply=''}")
+    page.click('.tab[data-view=settings]')
+    page.select_option("#modelSel", "cpu-gemma-2b"); time.sleep(0.4)
+    page.click("#loadModel"); page.wait_for_function("()=>document.querySelector('#modelChip').textContent.includes('Gemma')", timeout=8000)
+    page.click('.tab[data-view=chat]'); page.click("#newChat"); ask(page, "Pozdrav")
+    check("Gemma 2 u CPU načinu nema sistemsku ulogu", page.evaluate("()=>window.__cpuMsgs.every(m=>m.role!=='system')") and "Pozdrav" in page.evaluate("()=>window.__cpuMsgs[0].content"), page.evaluate("()=>JSON.stringify(window.__cpuMsgs).slice(0,200)"))
+    page.click('.tab[data-view=settings]')
+    page.once("dialog", lambda d: d.accept()); page.click("#deleteModel"); time.sleep(0.6)
+    check("brisanje CPU modela radi", page.inner_text("#loadModel") == "Preuzmi i učitaj", page.inner_text("#loadModel"))
+    page.reload(); page.wait_for_selector("#input"); time.sleep(0.5)
+    check("odabrani pogon se pamti", page.evaluate("()=>JSON.parse(localStorage.getItem('backend'))") == "cpu")
+    check("nema pogrešaka u konzoli (CPU)", not errors, errors[:3])
+    ctx.close()
+
+    # ---- 3. rad bez mreže (service worker)
+    ctx, page, errors = new_page(browser, URL, sw=True)
     page.evaluate("()=>navigator.serviceWorker.ready.then(()=>true)")
     time.sleep(1.0)
     page.reload(); page.wait_for_selector("#input")
     ctx.set_offline(True)
     page.reload(); page.wait_for_selector("#input", timeout=8000)
     check("aplikacija se otvara bez interneta", page.is_visible("#send"))
+    check("stranica je izolirana (višenitni rad)", page.evaluate("()=>crossOriginIsolated") is True)
     ctx.set_offline(False)
     m = page.evaluate("()=>fetch('manifest.webmanifest').then(r=>r.json())")
     check("manifest ispravan", m["display"] == "standalone" and len(m["icons"]) == 3)
@@ -301,7 +367,7 @@ with sync_playwright() as p:
 
     # ---- 4. mali zaslon i vodoravno
     for w, h, name in ((320, 568, "mali"), (844, 390, "vodoravno")):
-        ctx = browser.new_context(viewport={"width": w, "height": h}, is_mobile=True, has_touch=True, device_scale_factor=2)
+        ctx = browser.new_context(service_workers="block", viewport={"width": w, "height": h}, is_mobile=True, has_touch=True, device_scale_factor=2)
         route_stub(ctx); ctx.add_init_script(GPU)
         page = ctx.new_page(); page.goto(URL); page.wait_for_selector("#input")
         over = page.evaluate("()=>document.documentElement.scrollWidth>innerWidth+1")

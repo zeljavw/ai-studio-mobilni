@@ -10,9 +10,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<meta name="app-version" content="7">
-<link rel="stylesheet" href="themes.css?v=7">
-<link rel="stylesheet" href="style.css?v=7">
+<meta name="app-version" content="8">
+<link rel="stylesheet" href="themes.css?v=8">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -91,11 +91,16 @@
       <div class="panel" id="modelPanel">
         <h2>Model na telefonu</h2>
         <p class="hint" id="modelStatus"></p>
+        <label class="lab" for="backend">Gdje se model računa</label>
+        <select class="field" id="backend">
+          <option value="gpu">Grafički procesor (brzo, ali na nekim telefonima pada)</option>
+          <option value="cpu">Procesor telefona (sporije, ali ne koristi grafiku)</option>
+        </select>
         <label class="lab" for="modelSel">Model</label>
         <select class="field" id="modelSel"></select>
-        <label class="check"><input type="checkbox" id="saveMem"> Štedi memoriju (kraći razgovor, za slabije telefone)</label>
-        <label class="check"><input type="checkbox" id="compat"> Kompatibilni način (ako model pada: sporiji, drugi oblik modela koji se posebno preuzima)</label>
-        <label class="check"><input type="checkbox" id="mainThread"> Pokreni model u glavnoj niti (ako model pada; sučelje je tijekom odgovora manje glatko)</label>
+        <label class="check gpuOnly"><input type="checkbox" id="saveMem"> Štedi memoriju (kraći razgovor, za slabije telefone)</label>
+        <label class="check gpuOnly"><input type="checkbox" id="compat"> Kompatibilni način (ako model pada: sporiji, drugi oblik modela koji se posebno preuzima)</label>
+        <label class="check gpuOnly"><input type="checkbox" id="mainThread"> Pokreni model u glavnoj niti (ako model pada; sučelje je tijekom odgovora manje glatko)</label>
         <p class="hint" id="modelInfo"></p>
         <div class="bar" id="modelBar" hidden><i></i></div>
         <p class="hint" id="modelProgress"></p>
@@ -150,6 +155,6 @@
   <button class="tab" data-view="settings" type="button"><svg><use href="#i-gear"/></svg><span>Postavke</span></button>
 </nav>
 <div class="toast" id="toast" role="alert"></div>
-<script type="module" src="app.js?v=7"></script>
+<script type="module" src="app.js?v=8"></script>
 </body>
 </html>
