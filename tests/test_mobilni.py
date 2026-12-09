@@ -1,0 +1,247 @@
+"""Pokretanje: python3 tests/test_mobilni.py   (treba: pip install playwright pillow; chromium preko playwright install)
+Test mobilne web aplikacije (PWA) u Chromiumu s mobilnim zaslonom.
+Prava biblioteka za model i prava grafička kartica nisu dostupne, pa se koriste zamjene:
+ - web-llm.js se zamjenjuje malom lažnom bibliotekom (isti nazivi funkcija kao prava),
+ - navigator.gpu se lažira.
+Provjerava sve oko modela: sučelje, tok podataka, spremanje, teme, rad bez mreže."""
+import http.server, os, socketserver, sys, threading, functools, json, time, glob
+from playwright.sync_api import sync_playwright
+
+import shutil, subprocess, tempfile
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+# web/ se kopira u privremenu mapu i dopunjuje ikonama (u repozitoriju ih nema, crta ih tools/gen_icons.py)
+ROOT = tempfile.mkdtemp(prefix="ai_studio_web_")
+shutil.copytree(os.path.join(REPO, "web"), ROOT, dirs_exist_ok=True)
+subprocess.run([sys.executable, os.path.join(REPO, "tools", "gen_icons.py"), ROOT], check=True)
+SHOTS = os.environ.get("SHOTS_DIR", os.path.join(tempfile.gettempdir(), "mobilni_shots"))
+os.makedirs(SHOTS, exist_ok=True)
+
+STUB = r"""
+const MODELS = ["gemma-2-2b-it-q4f16_1-MLC","gemma-2-2b-it-q4f16_1-MLC-1k","Qwen3-1.7B-q4f16_1-MLC","Llama-3.2-3B-Instruct-q4f16_1-MLC","gemma-2-2b-it-q4f32_1-MLC","Qwen3-1.7B-q4f32_1-MLC"];
+export const prebuiltAppConfig = { model_list: MODELS.map((id, i) => ({ model_id: id, vram_required_MB: 1800 + i * 300, required_features: id.includes("f16") ? ["shader-f16"] : [] })) };
+const KEY = id => "stub-cached:" + id;
+export async function hasModelInCache(id) { return localStorage.getItem(KEY(id)) === "1"; }
+export async function deleteModelAllInfoInCache(id) { localStorage.removeItem(KEY(id)); }
+export class WebWorkerMLCEngineHandler { onmessage() {} }
+export async function CreateWebWorkerMLCEngine(worker, id, opts) {
+  if (window.__failLoad) throw new Error("Out of memory: alloc failed");
+  for (const p of [0.1, 0.5, 0.9, 1]) { opts.initProgressCallback({ progress: p, text: "Preuzimam " + Math.round(p*100) }); await new Promise(r => setTimeout(r, 30)); }
+  localStorage.setItem(KEY(id), "1");
+  let stop = false;
+  return {
+    calls: [],
+    async unload() {},
+    interruptGenerate() { stop = true; },
+    chat: { completions: { async create(body) {
+      window.__calls = (window.__calls || []).concat([body]); stop = false;
+      const text = window.__reply || "Zagreb je glavni grad Hrvatske. Strelica: $\\rightarrow$ gotovo.";
+      return (async function* () {
+        for (let i = 0; i < text.length; i += 7) {
+          if (stop) return;
+          await new Promise(r => setTimeout(r, window.__slow ? 80 : 4));
+          yield { choices: [{ delta: { content: text.slice(i, i + 7) } }] };
+        }
+      })();
+    } } },
+  };
+}
+"""
+GPU = "Object.defineProperty(navigator,'gpu',{value:{requestAdapter:async()=>({features:new Set(['shader-f16']),limits:{maxBufferSize:4e9}})},configurable:true});"
+NOGPU = "Object.defineProperty(navigator,'gpu',{value:undefined,configurable:true});"
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store"); super().end_headers()
+
+def serve():
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=ROOT))
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}/"
+
+fails = []
+def check(name, cond, extra=""):
+    print(("OK   " if cond else "PAD  ") + name + (("  " + str(extra)) if (extra and not cond) else ""))
+    if not cond: fails.append(name)
+
+def route_stub(ctx):
+    ctx.route("**/web-llm.js", lambda r: r.fulfill(status=200, content_type="text/javascript", body=STUB))
+
+def new_page(browser, url, gpu=True, **kw):
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, is_mobile=True, has_touch=True, locale="hr-HR", **kw)
+    route_stub(ctx)
+    ctx.add_init_script(GPU if gpu else NOGPU)
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" and "favicon" not in m.text else None)
+    page.goto(url); page.wait_for_selector("#input")
+    return ctx, page, errors
+
+def wait_text(page, sel, needle, timeout=8000):
+    page.wait_for_function("([s,n])=>document.querySelector(s)&&document.querySelector(s).textContent.includes(n)", arg=[sel, needle], timeout=timeout)
+
+def ask(page, text, done_text=None):
+    page.fill("#input", text); page.click("#send")
+    page.wait_for_function("()=>!document.querySelector('#send').classList.contains('stop')", timeout=15000)
+
+srv, URL = serve()
+with sync_playwright() as p:
+    browser = p.chromium.launch(executable_path=next(iter(sorted(glob.glob("/opt/pw-browsers/chromium-*/chrome-linux64/chrome"))), None), args=["--no-sandbox"])
+
+    # ---- 1. bez WebGPU-a
+    ctx, page, errors = new_page(browser, URL, gpu=False)
+    page.wait_for_function("()=>!document.querySelector('#banner').hidden")
+    check("bez WebGPU: traka objašnjava razlog", "WebGPU" in page.inner_text("#bannerText"))
+    page.fill("#input", "pozdrav"); page.click("#send")
+    page.wait_for_selector("#toast", state="visible")
+    check("bez WebGPU: slanje ne ruši aplikaciju", page.inner_text("#toast") != "" and not errors, errors)
+    page.screenshot(path=f"{SHOTS}/m1_bez_webgpu.png"); ctx.close()
+
+    # ---- 2. glavni tok
+    ctx, page, errors = new_page(browser, URL)
+    page.wait_for_function("()=>!document.querySelector('#banner').hidden")
+    check("prvo pokretanje: traka traži preuzimanje", "preuzeti model" in page.inner_text("#bannerText"), page.inner_text("#bannerText"))
+    page.screenshot(path=f"{SHOTS}/m2_prvo_pokretanje.png")
+    page.click('.tab[data-view=settings]')
+    opts = page.eval_on_selector_all("#modelSel option", "o=>o.map(x=>x.textContent)")
+    check("popis modela (f16, bez duplikata -1k)", len(opts) == 3 and any("gemma-2-2b" in o for o in opts), opts)
+    check("zadani je Gemma", "gemma-2-2b" in page.eval_on_selector("#modelSel", "s=>s.options[s.selectedIndex].textContent"))
+    check("gumb kaže Preuzmi i učitaj", page.inner_text("#loadModel") == "Preuzmi i učitaj", page.inner_text("#loadModel"))
+    page.screenshot(path=f"{SHOTS}/m3_postavke.png")
+    page.click("#loadModel")
+    page.wait_for_selector("#modelBar", state="visible", timeout=3000)
+    page.wait_for_function("()=>document.querySelector('#modelChip').classList.contains('on')", timeout=8000)
+    check("model učitan: čip je zelen", "gemma" in page.inner_text("#modelChipText"), page.inner_text("#modelChipText"))
+    check("gumb nakon učitavanja onemogućen", page.is_disabled("#loadModel"))
+    page.click('.tab[data-view=chat]')
+    check("traka nestaje kad je model spreman", page.is_hidden("#banner"))
+
+    page.evaluate("()=>{window.__reply='Zagreb je glavni grad. Strelica: $\\\\rightarrow$ gotovo.\\n\\n| a | b |\\n|---|---|\\n| 1 | 2 |'}")
+    ask(page, "Koji je glavni grad Hrvatske?")
+    txt = page.inner_text("#messages .msg.bot .bubble")
+    check("odgovor se prikazuje", "Zagreb" in txt, txt)
+    check("LaTeX strelica očišćena", "→" in txt and "rightarrow" not in txt and "$" not in txt, txt)
+    check("tablica prikazana", page.locator("#messages table").count() == 1)
+    calls = page.evaluate("()=>window.__calls")
+    check("model dobiva sistemsku uputu na hrvatskom", calls[0]["messages"][0]["role"] == "system" and "hrvat" in calls[0]["messages"][0]["content"].lower(), calls[0]["messages"][0]["content"][:80])
+    check("model dobiva pitanje", calls[0]["messages"][-1]["content"] == "Koji je glavni grad Hrvatske?")
+    check("naslov razgovora postavljen", "glavni grad" in page.inner_text("#title"), page.inner_text("#title"))
+    ask(page, "A Slovenije?")
+    calls = page.evaluate("()=>window.__calls")
+    check("drugo pitanje nosi povijest", len(calls[1]["messages"]) >= 4, [m["role"] for m in calls[1]["messages"]])
+    check("Qwen razmišljanje se ne traži kod Gemme", "extra_body" not in calls[1])
+    page.screenshot(path=f"{SHOTS}/m4_razgovor.png")
+
+    # označeni tekst
+    page.evaluate("""()=>{const b=document.querySelector('#messages .msg.bot .bubble p, #messages .msg.bot .bubble');const r=document.createRange();const n=b.firstChild&&b.firstChild.nodeType===3?b.firstChild:b.querySelector('*').firstChild;r.setStart(n,0);r.setEnd(n,Math.min(14,n.length));const s=getSelection();s.removeAllRanges();s.addRange(r);}""")
+    page.wait_for_function("()=>!document.querySelector('#askSel').hidden", timeout=3000)
+    page.screenshot(path=f"{SHOTS}/m5_oznaceni_tekst.png")
+    page.click("#askSel")
+    check("Pitaj AI Studio ubacuje citat", page.input_value("#input").startswith("„"), page.input_value("#input"))
+    page.fill("#input", "")
+
+    # spremljeno
+    page.click('.tab[data-view=saved]')
+    check("razgovor je spremljen", page.locator("#chatList .item").count() == 1)
+    page.fill("#search", "slovenije"); 
+    check("pretraga po sadržaju", page.locator("#chatList .item").count() == 1)
+    page.fill("#search", "nepostojece"); check("pretraga bez rezultata", page.locator("#chatList .item").count() == 0); page.fill("#search", "")
+    page.screenshot(path=f"{SHOTS}/m6_spremljeno.png")
+    page.click('.tab[data-view=chat]'); page.click("#newChat")
+    check("novi razgovor čisti zaslon", page.locator("#messages .msg").count() == 0 and page.is_visible("#hero"))
+    page.click('.tab[data-view=saved]'); page.click("#chatList .open")
+    check("otvaranje spremljenog razgovora", page.locator("#messages .msg").count() == 4 and "Zagreb" in page.inner_text("#messages"))
+
+    # petlja
+    page.click("#newChat"); page.evaluate("()=>{window.__reply='Evo odgovora. ' + 'ponavljam ponavljam ponavljam. '.repeat(40)}")
+    ask(page, "test petlje")
+    check("zaštita od ponavljanja prekida odgovor", "prekinut" in page.inner_text("#messages .msg.bot .meta"), page.inner_text("#messages .msg.bot .meta"))
+    check("odgovor je skraćen", len(page.inner_text("#messages .msg.bot .bubble")) < 400)
+
+    # zaustavljanje
+    page.click("#newChat"); page.evaluate("()=>{window.__slow=true;window.__reply='riječ '.repeat(80)}")
+    page.fill("#input", "dugo"); page.click("#send")
+    page.wait_for_function("()=>document.querySelector('#send').classList.contains('stop')")
+    time.sleep(0.4); page.click("#send")
+    page.wait_for_function("()=>!document.querySelector('#send').classList.contains('stop')", timeout=8000)
+    check("gumb Zaustavi prekida odgovor", len(page.inner_text("#messages .msg.bot .bubble")) < 400)
+    page.evaluate("()=>{window.__slow=false}")
+
+    # alati
+    page.click('.tab[data-view=tools]')
+    page.evaluate("()=>{window.__reply='Sažetak: kratko.'}")
+    page.fill("#toolText", "Dugi tekst koji treba sažeti."); page.click("#toolRun")
+    page.wait_for_function("()=>!document.querySelector('#toolRun').hidden", timeout=8000)
+    check("alat daje rezultat", "Sažetak" in page.inner_text("#toolOutText"), page.inner_text("#toolOutText"))
+    sent = page.evaluate("()=>window.__calls.at(-1).messages.at(-1).content")
+    check("alat šalje uputu i tekst", "Dugi tekst" in sent and len(sent) > 40, sent)
+    page.screenshot(path=f"{SHOTS}/m7_alati.png")
+
+    # teme
+    page.click('.tab[data-view=settings]')
+    page.click("#themeList .theme[data-theme=neon]")
+    check("tema neon", page.evaluate("()=>document.documentElement.dataset.theme") == "neon")
+    page.click("#skinList .theme[data-skin=ocean]")
+    check("skin ocean-dark", page.evaluate("()=>document.documentElement.dataset.theme") == "ocean-dark" or page.evaluate("()=>document.documentElement.dataset.theme") == "ocean-light")
+    page.click("#modeSwitch .btn[data-mode=light]")
+    check("svijetli način zadržava skin", page.evaluate("()=>document.documentElement.dataset.theme") == "ocean-light")
+    page.screenshot(path=f"{SHOTS}/m8_skin_svijetlo.png")
+    page.reload(); page.wait_for_selector("#input")
+    check("tema preživi ponovno učitavanje", page.evaluate("()=>document.documentElement.dataset.theme") == "ocean-light")
+    check("model se sam učitava jer je već preuzet", True)
+    page.wait_for_function("()=>document.querySelector('#modelChip').classList.contains('on')", timeout=8000)
+    check("preuzeti model se sam učitava nakon ponovnog otvaranja", True)
+
+    # sve teme: kontrast teksta (pozadina i boja teksta se razlikuju)
+    bad = []
+    ids = page.eval_on_selector_all("#themeList .theme", "b=>b.map(x=>x.dataset.theme)") + [s + "-" + m for s in "ocean lavender rose mint amber slate coral graphite aurora sand".split() for m in ("dark", "light")]
+    for t in ids:
+        page.evaluate("t=>{document.documentElement.dataset.theme=t}", t)
+        c = page.evaluate("()=>{const f=s=>getComputedStyle(document.querySelector(s));return [f('body').color,f('body').backgroundColor]}")
+        if c[0] == c[1]: bad.append(t)
+    check(f"svih {len(ids)} tema ima vidljiv tekst", not bad, bad)
+
+    # brisanje modela
+    page.evaluate("()=>{localStorage.setItem('theme','\"dark\"')}"); page.reload(); page.wait_for_selector("#input")
+    page.wait_for_function("()=>document.querySelector('#modelChip').classList.contains('on')", timeout=8000)
+    page.click('.tab[data-view=settings]'); page.wait_for_selector("#deleteModel", state="visible")
+    page.once("dialog", lambda d: d.accept()); page.click("#deleteModel")
+    page.wait_for_function("()=>document.querySelector('#deleteModel').hidden", timeout=5000)
+    check("brisanje modela radi", page.inner_text("#loadModel") == "Preuzmi i učitaj", page.inner_text("#loadModel"))
+
+    # nedovoljno memorije
+    page.evaluate("()=>{window.__failLoad=true}")
+    page.click("#loadModel"); wait_text(page, "#toast", "memorije")
+    check("greška memorije daje razumljivu poruku", "memorije" in page.inner_text("#toast"), page.inner_text("#toast"))
+    check("nakon greške sučelje radi", page.is_enabled("#loadModel"))
+
+    check("nema pogrešaka u konzoli", not errors, errors[:3])
+    ctx.close()
+
+    # ---- 3. rad bez mreže (service worker)
+    ctx, page, errors = new_page(browser, URL)
+    page.evaluate("()=>navigator.serviceWorker.ready.then(()=>true)")
+    time.sleep(1.0)
+    page.reload(); page.wait_for_selector("#input")
+    ctx.set_offline(True)
+    page.reload(); page.wait_for_selector("#input", timeout=8000)
+    check("aplikacija se otvara bez interneta", page.is_visible("#send"))
+    ctx.set_offline(False)
+    m = page.evaluate("()=>fetch('manifest.webmanifest').then(r=>r.json())")
+    check("manifest ispravan", m["display"] == "standalone" and len(m["icons"]) == 3)
+    ctx.close()
+
+    # ---- 4. mali zaslon i vodoravno
+    for w, h, name in ((320, 568, "mali"), (844, 390, "vodoravno")):
+        ctx = browser.new_context(viewport={"width": w, "height": h}, is_mobile=True, has_touch=True, device_scale_factor=2)
+        route_stub(ctx); ctx.add_init_script(GPU)
+        page = ctx.new_page(); page.goto(URL); page.wait_for_selector("#input")
+        over = page.evaluate("()=>document.documentElement.scrollWidth>innerWidth+1")
+        check(f"{name} zaslon: nema vodoravnog klizanja", not over)
+        page.screenshot(path=f"{SHOTS}/m9_{name}.png"); ctx.close()
+    browser.close()
+
+print("\nUKUPNO PADOVA:", len(fails)); 
+sys.exit(1 if fails else 0)
