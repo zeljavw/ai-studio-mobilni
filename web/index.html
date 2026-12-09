@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="hr" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f17" id="themeColor">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>AI Studio</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="i-brush" viewBox="0 0 24 24"><path d="M18 3l3 3-9 9-3-3zM9 12c-4 0-3 6-6 7 3 3 9 2 9-4"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.500v3M12 18.500v3M2.500 12h3M18.500 12h3M5.300 5.300l2.100 2.100M16.600 16.600l2.100 2.100M18.700 5.300l-2.100 2.100M7.400 16.600l-2.100 2.100"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+</defs></svg>
+
+<header class="top">
+  <div class="brand"><div class="logo"><svg><use href="#i-spark"/></svg></div><h1 id="title">Razgovor</h1></div>
+  <button class="status" id="modelChip" type="button" title="Model"><i></i><span id="modelChipText">Model nije učitan</span></button>
+  <button class="icon" id="newChat" type="button" aria-label="Novi razgovor" title="Novi razgovor"><svg><use href="#i-plus"/></svg></button>
+</header>
+
+<main>
+  <section class="view on" id="v-chat">
+    <div class="scroll" id="chatScroll">
+      <div class="column" id="messages">
+        <div class="hero" id="hero">
+          <div class="logo big"><svg><use href="#i-spark"/></svg></div>
+          <h2>Kako vam mogu pomoći?</h2>
+          <p>Model radi na vašem telefonu. Razgovori ostaju na uređaju.</p>
+          <div class="chips">
+            <button class="chip" type="button">Objasni mi jednostavno kako radi turbopunjač.</button>
+            <button class="chip" type="button">Koja je razlika između AC i DC punjenja?</button>
+            <button class="chip" type="button">Napiši kratak poslovni e-mail s molbom za ponudu.</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="banner" id="banner" hidden>
+      <div id="bannerText"></div>
+      <div class="bar" id="bannerBar" hidden><i></i></div>
+      <button class="btn primary" id="bannerBtn" type="button"></button>
+    </div>
+    <div class="composer-wrap">
+      <div class="composer">
+        <textarea id="input" rows="1" placeholder="Upišite poruku…" aria-label="Poruka" enterkeyhint="send"></textarea>
+        <button class="round" id="send" type="button" aria-label="Pošalji"><svg><use href="#i-send"/></svg></button>
+      </div>
+    </div>
+    <button class="btn primary sel-pop" id="askSel" type="button" hidden>Pitaj AI Studio</button>
+  </section>
+
+  <section class="view" id="v-saved">
+    <div class="scroll"><div class="column">
+      <input class="field" id="search" type="search" placeholder="Pretraži razgovore" aria-label="Pretraži razgovore">
+      <div class="list" id="chatList"></div>
+      <p class="hint" id="chatEmpty">Još nema spremljenih razgovora. Spremaju se sami, samo na ovom telefonu.</p>
+    </div></div>
+  </section>
+
+  <section class="view" id="v-tools">
+    <div class="scroll"><div class="column">
+      <div class="panel">
+        <select class="field" id="toolSel" aria-label="Alat"></select>
+        <textarea class="field" id="toolText" rows="7" placeholder="Zalijepite ili upišite tekst…" aria-label="Tekst"></textarea>
+        <div class="row"><button class="btn primary" id="toolRun" type="button">Pokreni</button><button class="btn stop" id="toolStop" type="button" hidden>Zaustavi</button></div>
+      </div>
+      <div class="panel" id="toolOut" hidden>
+        <div class="md out" id="toolOutText"></div>
+        <div class="row"><button class="btn" id="toolCopy" type="button">Kopiraj</button></div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="view" id="v-settings">
+    <div class="scroll"><div class="column">
+      <div class="panel" id="modelPanel">
+        <h2>Model na telefonu</h2>
+        <p class="hint" id="modelStatus"></p>
+        <label class="lab" for="modelSel">Model</label>
+        <select class="field" id="modelSel"></select>
+        <label class="check"><input type="checkbox" id="saveMem"> Štedi memoriju (kraći razgovor, za slabije telefone)</label>
+        <p class="hint" id="modelInfo"></p>
+        <div class="bar" id="modelBar" hidden><i></i></div>
+        <p class="hint" id="modelProgress"></p>
+        <div class="row">
+          <button class="btn primary" id="loadModel" type="button">Preuzmi i učitaj</button>
+          <button class="btn" id="unloadModel" type="button" hidden>Oslobodi memoriju</button>
+          <button class="btn" id="deleteModel" type="button" hidden>Obriši preuzeti model</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Teme</h2>
+        <div class="row" id="modeSwitch" role="group" aria-label="Način prikaza">
+          <button class="btn" data-mode="dark" aria-pressed="false" type="button">Tamni način</button>
+          <button class="btn" data-mode="light" aria-pressed="false" type="button">Svijetli način</button>
+        </div>
+        <h3 class="subhead">Skinovi</h3>
+        <div class="themes" id="skinList"></div>
+        <h3 class="subhead">Ostale teme</h3>
+        <div class="themes" id="themeList"></div>
+      </div>
+
+      <div class="panel">
+        <h2>Uređaj i aplikacija</h2>
+        <pre class="info" id="deviceInfo">Provjeravam…</pre>
+        <div class="row"><button class="btn" id="install" type="button" hidden>Instaliraj aplikaciju</button></div>
+      </div>
+
+      <div class="panel">
+        <h2>Podaci</h2>
+        <p class="hint">Razgovori se spremaju samo u ovom pregledniku, na ovom telefonu. Ništa se ne šalje na internet.</p>
+        <div class="row"><button class="btn" id="deleteChats" type="button">Obriši sve razgovore</button></div>
+      </div>
+
+      <div class="panel">
+        <h2>Što radi, a što ne</h2>
+        <p class="hint">Radi: razgovor, spremljeni razgovori, alati za tekst, teme. Nema pretraživanja interneta, čitanja slika i dokumenata, niti online AI-ja: za to koristite AI Studio na računalu. Mali model na telefonu je slabiji i sporiji od onog na računalu pa odgovore provjerite.</p>
+      </div>
+    </div></div>
+  </section>
+</main>
+
+<nav class="tabs" aria-label="Izbornik">
+  <button class="tab on" data-view="chat" type="button"><svg><use href="#i-chat"/></svg><span>Razgovor</span></button>
+  <button class="tab" data-view="saved" type="button"><svg><use href="#i-history"/></svg><span>Spremljeno</span></button>
+  <button class="tab" data-view="tools" type="button"><svg><use href="#i-tool"/></svg><span>Alati</span></button>
+  <button class="tab" data-view="settings" type="button"><svg><use href="#i-gear"/></svg><span>Postavke</span></button>
+</nav>
+<div class="toast" id="toast" role="alert"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,427 @@
+import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js";
+
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const store = {
+  get(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } },
+  del(key) { try { localStorage.removeItem(key); } catch { /* ništa */ } },
+};
+let toastTimer;
+function toast(text, good) {
+  const t = $("#toast"); t.textContent = text; t.classList.toggle("good", !!good); t.style.display = "block";
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = "none", 6500);
+}
+
+/* ---------------- teme i skinovi (isto kao na računalu) ---------------- */
+const themes = [
+  ["dark", "Tamna", "Zadani izgled."], ["light", "Svijetla", "Zadani izgled na svijetlom."],
+  ["neon", "Neon", "Ljubičasta noć, gumbi sa sjajem."], ["forest", "Šuma", "Zelena, zaobljeni gumbi."],
+  ["sunset", "Zalazak", "Narančasta i ružičasta."], ["terminal", "Terminal", "Retro zeleni zaslon."],
+  ["paper", "Papir", "Krem podloga, tvrda sjena."],
+];
+const skins = [
+  ["ocean", "More", "Plava i tirkizna."], ["lavender", "Lavanda", "Ljubičasta i ružičasta."],
+  ["rose", "Ruža", "Ružičastocrvena i narančasta."], ["mint", "Metvica", "Zelena i nebesko plava."],
+  ["amber", "Jantar", "Jantarna i crvena."], ["slate", "Škriljevac", "Sivoplava i indigo."],
+  ["coral", "Koralj", "Koraljna i tirkizna."], ["graphite", "Grafit", "Siva i limeta."],
+  ["aurora", "Aurora", "Zelena i ljubičasta."], ["sand", "Pijesak", "Bakrena i žalfija."],
+];
+const modeOf = id => id === "light" || id === "paper" || id.endsWith("-light") ? "light" : "dark";
+const skinOf = id => { const m = /^([a-z]+)-(?:dark|light)$/.exec(id); return m && skins.some(k => k[0] === m[1]) ? m[1] : ""; };
+function applyTheme(id) {
+  const skin = skinOf(id), found = skin ? null : (themes.find(t => t[0] === id) || themes[0]);
+  const real = skin ? id : found[0], mode = modeOf(real);
+  document.documentElement.dataset.theme = real;
+  $$("#themeList .theme").forEach(b => b.setAttribute("aria-pressed", b.dataset.theme === real));
+  $$("#skinList .theme").forEach(b => {
+    b.dataset.theme = b.dataset.skin + "-" + mode;
+    b.setAttribute("aria-pressed", b.dataset.skin === skin);
+  });
+  $$("#modeSwitch .btn").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === mode));
+  $("#themeColor").content = getComputedStyle(document.body).backgroundColor;
+  store.set("theme", real);
+}
+const chooseMode = mode => { const skin = skinOf(document.documentElement.dataset.theme); applyTheme(skin ? skin + "-" + mode : mode); };
+function themeCard(list, id, name, about, skin) {
+  const b = document.createElement("button"); b.className = "theme"; b.type = "button"; b.dataset.theme = id; if (skin) b.dataset.skin = skin;
+  b.innerHTML = '<b><span></span></b><span class="sample"><span class="btn primary">Gumb</span><span class="btn">Gumb</span></span><small></small>';
+  b.querySelector("b span").textContent = name; b.querySelector("small").textContent = about;
+  b.onclick = () => applyTheme(b.dataset.theme);
+  list.appendChild(b);
+}
+themes.forEach(([id, name, about]) => themeCard($("#themeList"), id, name, about, ""));
+skins.forEach(([id, name, about]) => themeCard($("#skinList"), id + "-dark", name, about, id));
+$$("#modeSwitch .btn").forEach(b => b.onclick = () => chooseMode(b.dataset.mode));
+applyTheme(store.get("theme", "dark"));
+
+/* ---------------- prikazi ---------------- */
+const titles = { chat: "Razgovor", saved: "Spremljeno", tools: "Alati za tekst", settings: "Postavke" };
+function show(view) {
+  $$(".tab").forEach(b => b.classList.toggle("on", b.dataset.view === view));
+  $$(".view").forEach(v => v.classList.toggle("on", v.id === "v-" + view));
+  $("#title").textContent = view === "chat" && chat.title ? chat.title : titles[view];
+  $("#newChat").hidden = view !== "chat";
+  hidePop();
+  if (view === "saved") loadChats();
+  if (view === "settings") refreshSettings();
+}
+$$(".tab").forEach(b => b.onclick = () => show(b.dataset.view));
+$("#modelChip").onclick = () => show("settings");
+
+/* ---------------- model (WebLLM u pregledniku, WebGPU) ---------------- */
+let webllm = null, engine = null, loadedId = "", gpu = { ok: false, f16: false, reason: "Provjeravam…" }, busy = false, loading = false;
+const FAMILIES = [/^gemma-2-2b-it/, /^Qwen3\.5-(2B|4B)/, /^Qwen3-(1\.7B|4B)/, /^Llama-3\.2-(1B|3B)-Instruct/, /^Phi-4-mini/, /^SmolLM3/, /^Qwen2\.5-(1\.5B|3B)-Instruct/];
+const THINKERS = /^(Qwen3|MiniCPM5)/;
+const BUDGET_CHARS = 6500;                       // koliko znakova razgovora šaljemo modelu (kontekst 4096 tokena)
+
+async function checkGpu() {
+  if (!navigator.gpu) return gpu = { ok: false, f16: false, reason: "Ovaj preglednik nema WebGPU. Treba Chrome 121 ili noviji na Androidu 12 ili novijem (ažurirajte Chrome)." };
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) return gpu = { ok: false, f16: false, reason: "Telefon ne daje pristup grafičkom procesoru (WebGPU). Ažurirajte Chrome i Android." };
+    return gpu = { ok: true, f16: adapter.features.has("shader-f16"), reason: "", limit: adapter.limits?.maxBufferSize || 0 };
+  } catch (e) { return gpu = { ok: false, f16: false, reason: "WebGPU nije dostupan: " + (e.message || e) }; }
+}
+async function getWebllm() {
+  if (!webllm) webllm = await import("./web-llm.js");
+  return webllm;
+}
+const baseId = id => id.replace(/-1k$/, "");
+const label = id => baseId(id).replace(/-q\d+f\d+(_\d)?-MLC$/, "").replace(/-Instruct$/, "").replace(/-it$/, "");
+function candidates(lib) {
+  const want = gpu.f16 ? /q4f16_1/ : /q4f32_1/;
+  const out = new Map();
+  for (const m of lib.prebuiltAppConfig.model_list) {
+    const id = m.model_id;
+    if (!FAMILIES.some(r => r.test(id)) || !want.test(id)) continue;
+    if (!gpu.f16 && (m.required_features || []).includes("shader-f16")) continue;
+    const key = baseId(id), entry = out.get(key) || {};
+    entry[id.endsWith("-1k") ? "short" : "full"] = m;
+    out.set(key, entry);
+  }
+  return [...out.entries()].filter(([, e]) => e.full || e.short).map(([key, e]) => ({ key, ...e })).sort((a, b) => ((a.full || a.short).vram_required_MB || 0) - ((b.full || b.short).vram_required_MB || 0));
+}
+const gb = mb => (mb / 1024).toFixed(1).replace(".", ",") + " GB";
+let list = [];
+function chosen() {
+  const entry = list.find(e => e.key === $("#modelSel").value) || list[0];
+  if (!entry) return null;
+  return $("#saveMem").checked && entry.short ? entry.short : (entry.full || entry.short);
+}
+async function fillModels() {
+  await checkGpu();
+  if (!gpu.ok) return;
+  try { list = candidates(await getWebllm()); } catch (e) { gpu = { ok: false, reason: "Ne mogu učitati biblioteku za model: " + (e.message || e) }; return; }
+  const saved = store.get("model", {}), sel = $("#modelSel");
+  sel.replaceChildren(...list.map(e => { const o = document.createElement("option"); o.value = e.key; o.textContent = label(e.key) + " · " + gb((e.full || e.short).vram_required_MB); return o; }));
+  const preferred = list.find(e => e.key === saved.key) || list.find(e => /^gemma-2-2b-it/.test(e.key)) || list[0];
+  if (preferred) sel.value = preferred.key;
+  $("#saveMem").checked = !!saved.save;
+  showModelInfo();
+}
+function showModelInfo() {
+  const m = chosen(); if (!m) { $("#modelInfo").textContent = ""; return; }
+  const mem = (navigator.deviceMemory || 0) * 1024, need = m.vram_required_MB || 0;
+  let text = `Treba oko ${gb(need)} memorije za rad i preuzimanje od oko ${gb(need * 0.85)} (jednom; preporučuje se Wi-Fi).`;
+  if (mem && need > mem * 0.55) text += " Ovaj model je vjerojatno pretežak za vaš telefon; probajte manji ili uključite štednju memorije.";
+  if (/^Qwen/.test(m.model_id)) text += " Napomena: Qwen je slabiji u hrvatskom od Gemme.";
+  $("#modelInfo").textContent = text;
+}
+$("#modelSel").onchange = $("#saveMem").onchange = () => { showModelInfo(); store.set("model", { key: $("#modelSel").value, save: $("#saveMem").checked }); refreshSettings(); };
+
+function setChip(kind, text) {
+  const chip = $("#modelChip"); chip.className = "status " + kind; $("#modelChipText").textContent = text;
+}
+function setProgress(fraction, text) {
+  const pct = Math.max(0, Math.min(1, fraction || 0)) * 100;
+  for (const bar of ["#modelBar", "#bannerBar"]) { $(bar).hidden = false; $(bar + " i").style.width = pct + "%"; }
+  $("#modelProgress").textContent = text || "";
+  $("#bannerText").textContent = "Učitavam model… " + Math.round(pct) + " %";
+}
+function hideProgress() { for (const bar of ["#modelBar", "#bannerBar"]) $(bar).hidden = true; $("#modelProgress").textContent = ""; }
+
+async function cached(m) { try { return !!m && await (await getWebllm()).hasModelInCache(m.model_id); } catch { return false; } }
+async function loadModel() {
+  if (loading || busy) return false;
+  if (!gpu.ok) { toast(gpu.reason); return false; }
+  const m = chosen(); if (!m) { toast("Nema modela za ovaj uređaj."); return false; }
+  loading = true; lock(); setChip("load", "Učitavam…");
+  try {
+    try { await navigator.storage?.persist?.(); } catch { /* nije bitno */ }
+    const lib = await getWebllm();
+    if (engine) { try { await engine.unload(); } catch { /* ništa */ } engine = null; loadedId = ""; }
+    setProgress(0, "Pripremam…"); showBanner();
+    const worker = new Worker(new URL("./llm-worker.js", import.meta.url), { type: "module" });
+    engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: r => setProgress(r.progress, r.text) });
+    loadedId = m.model_id;
+    store.set("model", { key: $("#modelSel").value, save: $("#saveMem").checked });
+    toast("Model je spreman.", true);
+    return true;
+  } catch (e) {
+    engine = null; loadedId = "";
+    const text = String(e && e.message || e);
+    toast(/memory|OOM|device|lost|alloc/i.test(text) ? "Telefonu je ponestalo memorije. Odaberite manji model ili uključite štednju memorije." : "Model se nije učitao: " + text.slice(0, 220));
+    return false;
+  } finally { loading = false; hideProgress(); lock(); refreshChip(); showBanner(); refreshSettings(); }
+}
+async function unloadModel() {
+  if (busy || loading || !engine) return;
+  try { await engine.unload(); } catch { /* ništa */ }
+  engine = null; loadedId = ""; refreshChip(); showBanner(); refreshSettings();
+}
+async function deleteModel() {
+  const m = chosen(); if (!m || busy) return;
+  if (loading) { toast("Pričekajte da završi učitavanje modela."); return; }
+  if (!confirm("Obrisati preuzeti model s telefona? Za ponovno korištenje treba ga opet preuzeti.")) return;
+  await unloadModel();
+  try { await (await getWebllm()).deleteModelAllInfoInCache(m.model_id); toast("Model je obrisan.", true); } catch (e) { toast("Brisanje nije uspjelo: " + (e.message || e)); }
+  refreshSettings(); showBanner();
+}
+function refreshChip() {
+  if (loading) return setChip("load", "Učitavam…");
+  if (engine) return setChip("on", label(loadedId));
+  setChip(gpu.ok ? "" : "bad", gpu.ok ? "Model nije učitan" : "Nema WebGPU");
+}
+async function refreshSettings() {
+  const m = chosen(), isCached = await cached(m);
+  $("#loadModel").textContent = engine && m && loadedId === m.model_id ? "Model je učitan" : (isCached ? "Učitaj model" : "Preuzmi i učitaj");
+  $("#loadModel").disabled = loading || busy || !gpu.ok || (engine && m && loadedId === m.model_id);
+  $("#unloadModel").hidden = !engine; $("#deleteModel").hidden = !isCached;
+  $("#unloadModel").disabled = $("#deleteModel").disabled = loading || busy;
+  $("#modelStatus").textContent = !gpu.ok ? gpu.reason : engine ? "Učitan: " + label(loadedId) + ". Sve se računa na telefonu." : isCached ? "Model je već preuzet i radi bez interneta." : "Model još nije preuzet.";
+  let info = `WebGPU: ${gpu.ok ? "da" + (gpu.f16 ? " (f16)" : " (bez f16)") : "ne"}\nMemorija uređaja: ${navigator.deviceMemory ? "oko " + navigator.deviceMemory + " GB" : "nepoznato"}\n`;
+  try { const e = await navigator.storage.estimate(); info += `Prostor preglednika: ${gb(e.usage / 1048576)} od ${gb(e.quota / 1048576)}\n`; } catch { /* ništa */ }
+  info += `Instalirano kao aplikacija: ${matchMedia("(display-mode: standalone)").matches ? "da" : "ne"}\nNa mreži: ${navigator.onLine ? "da" : "ne"}`;
+  $("#deviceInfo").textContent = info;
+}
+$("#loadModel").onclick = loadModel; $("#unloadModel").onclick = unloadModel; $("#deleteModel").onclick = deleteModel;
+
+/* traka u razgovoru: što korisnik treba napraviti da bi model radio */
+let bannerMode = "";
+async function showBanner() {
+  const banner = $("#banner");
+  if (engine && !loading) { banner.hidden = true; return; }
+  banner.hidden = false;
+  if (loading) { $("#bannerBtn").hidden = true; return; }
+  $("#bannerBtn").hidden = false;
+  if (!gpu.ok) { $("#bannerText").textContent = gpu.reason; bannerMode = "settings"; $("#bannerBtn").textContent = "Pojedinosti"; return; }
+  const m = chosen();
+  if (await cached(m)) { $("#bannerText").textContent = "Model je preuzet. Učitajte ga da možete razgovarati."; bannerMode = "load"; $("#bannerBtn").textContent = "Učitaj model"; }
+  else { $("#bannerText").textContent = "Prvo treba jednom preuzeti model (oko " + gb((m?.vram_required_MB || 2000) * 0.85) + ", bolje preko Wi-Fi-ja). Poslije radi bez interneta."; bannerMode = "settings"; $("#bannerBtn").textContent = "Odaberi i preuzmi model"; }
+}
+$("#bannerBtn").onclick = () => bannerMode === "load" ? loadModel() : show("settings");
+
+/* ---------------- razgovor ---------------- */
+let chat = newChatObject();
+function newChatObject() { return { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: "", messages: [], updated: Date.now() }; }
+function saveChat() {
+  if (!chat.messages.length) return;
+  chat.updated = Date.now();
+  const ok = store.set("chat:" + chat.id, chat);
+  const index = store.get("chats", []).filter(c => c.id !== chat.id);
+  index.unshift({ id: chat.id, title: chat.title, updated: chat.updated, count: chat.messages.length });
+  if (!ok || !store.set("chats", index)) toast("Razgovor se nije mogao spremiti (nema mjesta u pregledniku).");
+}
+function userMessage(text) {
+  $("#hero").hidden = true;
+  const m = document.createElement("div"); m.className = "msg user";
+  const b = document.createElement("div"); b.className = "bubble"; b.textContent = text;
+  m.appendChild(b); $("#messages").appendChild(m); return m;
+}
+function botBox() {
+  const box = document.createElement("div"); box.className = "msg bot";
+  box.innerHTML = '<div class="bubble md"></div><div class="meta"></div>';
+  $("#messages").appendChild(box); return box;
+}
+const atEnd = () => { const s = $("#chatScroll"); return s.scrollHeight - s.scrollTop - s.clientHeight < 90; };
+const toEnd = () => { const s = $("#chatScroll"); s.scrollTop = s.scrollHeight; };
+function addActions(box, text) {
+  const meta = box.querySelector(".meta"); meta.replaceChildren();
+  const copyBtn = document.createElement("button"); copyBtn.type = "button"; copyBtn.textContent = "Kopiraj";
+  copyBtn.onclick = () => copyText(text); meta.appendChild(copyBtn);
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast("Kopirano.", true); }
+  catch { const a = document.createElement("textarea"); a.value = text; a.style.cssText = "position:fixed;opacity:0"; document.body.appendChild(a); a.select(); try { document.execCommand("copy"); toast("Kopirano.", true); } catch { toast("Kopiranje nije uspjelo."); } a.remove(); }
+}
+
+/** Šalje poruke modelu, vraća završni tekst. onText dobiva čist (već očišćen) tekst do sada. */
+async function generate(messages, onText, modelId) {
+  const body = { messages, stream: true, temperature: 0.2, max_tokens: 1024 };
+  if (THINKERS.test(modelId)) body.extra_body = { enable_thinking: false };
+  const stream = await engine.chat.completions.create(body);
+  let raw = "", looped = false;
+  for await (const chunk of stream) {
+    const piece = chunk.choices?.[0]?.delta?.content || "";
+    if (!piece) continue;
+    raw += piece;
+    const cut = repeatedTail(raw);
+    if (cut) { raw = raw.slice(0, -cut); looped = true; onText(cleanMath(withoutThinking(raw))); try { engine.interruptGenerate(); } catch { /* ništa */ } break; }
+    onText(cleanMath(withoutThinking(raw)));
+  }
+  return { text: cleanMath(withoutThinking(raw)).trim(), looped };
+}
+
+function setBusy(value) {
+  busy = value; lock();
+  $("#send").classList.toggle("stop", value);
+  $("#send").setAttribute("aria-label", value ? "Zaustavi" : "Pošalji");
+  $("#send use").setAttribute("href", value ? "#i-stop" : "#i-send");
+}
+function lock() { $("#loadModel").disabled = loading || busy || !gpu.ok; $("#toolRun").disabled = busy || loading; }
+
+async function send() {
+  const text = $("#input").value.trim();
+  if (!text || busy || loading) return;
+  if (!engine) {
+    if (!gpu.ok) { toast(gpu.reason); show("settings"); return; }
+    if (await cached(chosen())) { if (!await loadModel()) return; }
+    else { toast("Prvo preuzmite model u Postavkama."); show("settings"); return; }
+  }
+  userMessage(text); $("#input").value = ""; grow();
+  const box = botBox(), bubble = box.querySelector(".bubble");
+  bubble.innerHTML = '<div class="typing" aria-label="Razmišljam"><span></span><span></span><span></span></div>';
+  toEnd(); setBusy(true);
+  const history = chat.messages.map(m => ({ role: m.role, content: m.text }));
+  let answer = "", note = "";
+  try {
+    const messages = buildMessages(history, text, BUDGET_CHARS);
+    const res = await generate(messages, t => { const follow = atEnd(); bubble.innerHTML = markdown(t); if (follow) toEnd(); }, loadedId);
+    answer = res.text;
+    if (res.looped) note = "Odgovor je prekinut jer se model počeo ponavljati. Pokušajte pitati drukčije.";
+    if (!answer) throw new Error("Model nije dao odgovor. Pokušajte ponovno.");
+  } catch (e) {
+    const msg = String(e && e.message || e);
+    bubble.innerHTML = ""; const err = document.createElement("div"); err.className = "err"; err.textContent = /memory|OOM|device|lost/i.test(msg) ? "Telefonu je ponestalo memorije. Učitajte manji model u Postavkama." : msg;
+    bubble.appendChild(err);
+    if (/lost|device/i.test(msg)) { engine = null; loadedId = ""; refreshChip(); showBanner(); }
+    setBusy(false); return;
+  }
+  bubble.innerHTML = markdown(answer);
+  addActions(box, answer);
+  if (note) { const n = document.createElement("span"); n.textContent = note; box.querySelector(".meta").appendChild(n); }
+  if (!chat.messages.length) chat.title = titleFrom(text);
+  chat.messages.push({ role: "user", text }, { role: "assistant", text: answer });
+  saveChat();
+  $("#title").textContent = chat.title;
+  setBusy(false);
+}
+function stop() { try { engine && engine.interruptGenerate(); } catch { /* ništa */ } }
+$("#send").onclick = () => busy ? stop() : send();
+$("#input").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover:hover)").matches) { e.preventDefault(); send(); } };
+const grow = () => { const i = $("#input"); i.style.height = "auto"; i.style.height = Math.min(i.scrollHeight, 140) + "px"; };
+$("#input").oninput = grow;
+$$("#hero .chip").forEach(c => c.onclick = () => { $("#input").value = c.textContent; send(); });
+
+function clearChat() { $$("#messages .msg").forEach(m => m.remove()); $("#hero").hidden = false; }
+function newChat() {
+  if (busy) { stop(); }
+  chat = newChatObject(); clearChat(); $("#title").textContent = "Razgovor"; $("#input").focus();
+}
+$("#newChat").onclick = newChat;
+function renderChat() {
+  clearChat();
+  for (const m of chat.messages) {
+    if (m.role === "user") userMessage(m.text);
+    else { const box = botBox(); box.querySelector(".bubble").innerHTML = markdown(cleanMath(m.text)); addActions(box, m.text); }
+  }
+  $("#title").textContent = chat.title || "Razgovor";
+}
+
+/* ---------------- spremljeni razgovori ---------------- */
+function loadChats() {
+  const q = $("#search").value.trim().toLowerCase();
+  const items = store.get("chats", []).filter(c => !q || c.title.toLowerCase().includes(q) || (store.get("chat:" + c.id, { messages: [] }).messages.some(m => m.text.toLowerCase().includes(q))));
+  const list = $("#chatList"); list.replaceChildren();
+  $("#chatEmpty").hidden = items.length > 0 || !!q;
+  for (const c of items) {
+    const row = document.createElement("div"); row.className = "item";
+    const open = document.createElement("button"); open.className = "open"; open.type = "button";
+    open.innerHTML = "<b></b><small></small>"; open.querySelector("b").textContent = c.title || "Razgovor";
+    open.querySelector("small").textContent = new Date(c.updated).toLocaleString("hr-HR", { dateStyle: "medium", timeStyle: "short" }) + " · " + Math.ceil(c.count / 2) + " pitanja";
+    open.onclick = () => openChat(c.id);
+    const del = document.createElement("button"); del.className = "del"; del.type = "button"; del.textContent = "×"; del.setAttribute("aria-label", "Obriši razgovor");
+    del.onclick = () => { if (confirm("Obrisati ovaj razgovor?")) { store.del("chat:" + c.id); store.set("chats", store.get("chats", []).filter(x => x.id !== c.id)); if (chat.id === c.id) chat = newChatObject(), clearChat(); loadChats(); } };
+    row.append(open, del); list.appendChild(row);
+  }
+}
+$("#search").oninput = loadChats;
+function openChat(id) {
+  if (busy) { toast("Pričekajte da završi odgovor ili ga zaustavite."); return; }
+  const found = store.get("chat:" + id, null);
+  if (!found) { toast("Razgovor se ne može otvoriti."); return; }
+  chat = found; renderChat(); show("chat"); toEnd();
+}
+$("#deleteChats").onclick = () => {
+  if (busy) { toast("Pričekajte da završi odgovor."); return; }
+  if (!confirm("Obrisati sve spremljene razgovore s ovog telefona?")) return;
+  for (const c of store.get("chats", [])) store.del("chat:" + c.id);
+  store.del("chats"); chat = newChatObject(); clearChat(); toast("Razgovori su obrisani.", true);
+};
+
+/* ---------------- alati za tekst ---------------- */
+$("#toolSel").replaceChildren(...Object.keys(TOOLS).map(k => { const o = document.createElement("option"); o.textContent = k; return o; }));
+let toolText = "";
+async function runTool() {
+  const text = $("#toolText").value.trim();
+  if (!text || busy || loading) { if (!text) toast("Upišite ili zalijepite tekst."); return; }
+  if (!engine) {
+    if (!gpu.ok) { toast(gpu.reason); show("settings"); return; }
+    if (await cached(chosen())) { if (!await loadModel()) return; } else { toast("Prvo preuzmite model u Postavkama."); show("settings"); return; }
+  }
+  $("#toolOut").hidden = false; $("#toolOutText").innerHTML = '<div class="typing"><span></span><span></span><span></span></div>';
+  setBusy(true); $("#toolStop").hidden = false; $("#toolRun").hidden = true;
+  try {
+    const messages = buildMessages([], TOOLS[$("#toolSel").value] + "\n\n" + text, BUDGET_CHARS);
+    const res = await generate(messages, t => $("#toolOutText").innerHTML = markdown(t), loadedId);
+    toolText = res.text; $("#toolOutText").innerHTML = markdown(toolText || "(nema odgovora)");
+  } catch (e) { $("#toolOutText").textContent = String(e && e.message || e); toolText = ""; }
+  setBusy(false); $("#toolStop").hidden = true; $("#toolRun").hidden = false;
+}
+$("#toolRun").onclick = runTool; $("#toolStop").onclick = stop; $("#toolCopy").onclick = () => toolText && copyText(toolText);
+
+/* ---------------- označeni tekst -> "Pitaj AI Studio" ---------------- */
+{
+  const pop = $("#askSel"), area = $("#messages");
+  let picked = "", timer;
+  const inside = n => n && area.contains(n.nodeType === 1 ? n : n.parentNode);
+  window.hidePop = () => { pop.hidden = true; };
+  function showPop() {
+    const sel = getSelection();
+    if (!$("#v-chat").classList.contains("on") || !sel || sel.isCollapsed || !sel.rangeCount || !inside(sel.anchorNode) || !inside(sel.focusNode)) { pop.hidden = true; return; }
+    const text = sel.toString().replace(/\s+/g, " ").trim();
+    if (text.length < 2) { pop.hidden = true; return; }
+    picked = text.length > 1500 ? text.slice(0, 1500) + "…" : text;
+    const rects = [...sel.getRangeAt(0).getClientRects()].filter(q => q.width > 0 && q.bottom > 0 && q.top < innerHeight);
+    const r = rects.length ? rects[rects.length - 1] : sel.getRangeAt(0).getBoundingClientRect();
+    pop.hidden = false;
+    const w = pop.offsetWidth, h = pop.offsetHeight;
+    pop.style.top = Math.max(8, Math.min(innerHeight - h - 8, r.bottom + 34)) + "px";   // ispod, da ne zaklanja sustavski izbornik
+    pop.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + "px";
+  }
+  document.addEventListener("selectionchange", () => { clearTimeout(timer); timer = setTimeout(showPop, 350); });
+  $("#chatScroll").addEventListener("scroll", () => pop.hidden = true);
+  pop.onmousedown = pop.ontouchstart = e => e.preventDefault();
+  pop.onclick = () => {
+    const i = $("#input"), quote = "„" + picked + "”\n\n";
+    i.value = i.value.trim() ? i.value.replace(/\s+$/, "") + "\n\n" + quote : quote;
+    pop.hidden = true; getSelection().removeAllRanges();
+    grow(); i.focus(); i.setSelectionRange(i.value.length, i.value.length); i.scrollTop = i.scrollHeight;
+    toast("Upišite pitanje o označenom tekstu i pošaljite.", true);
+  };
+}
+function hidePop() { $("#askSel").hidden = true; }
+
+/* ---------------- instalacija, mreža, pokretanje ---------------- */
+let installEvent = null;
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvent = e; $("#install").hidden = false; });
+$("#install").onclick = async () => { if (!installEvent) return; installEvent.prompt(); await installEvent.userChoice.catch(() => {}); installEvent = null; $("#install").hidden = true; };
+addEventListener("appinstalled", () => { $("#install").hidden = true; toast("Aplikacija je instalirana.", true); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { /* aplikacija radi i bez toga */ });
+
+(async function start() {
+  await fillModels();
+  refreshChip(); await showBanner(); refreshSettings();
+  // ako je model već preuzet, učitaj ga u pozadini da je spreman kad korisnik počne pisati
+  if (gpu.ok && await cached(chosen()) && store.get("autoload", true)) loadModel();
+})();
