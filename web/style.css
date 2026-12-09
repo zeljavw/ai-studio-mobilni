@@ -129,3 +129,4 @@ textarea.field{resize:vertical;min-height:120px}
 .ubar i{display:block;height:100%;background:var(--accent)}
 .ubar.warn i{background:var(--warn)}.ubar.bad i{background:var(--bad)}
 .warnline{color:var(--warn)}
+.fixrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}.fixrow .hint{flex-basis:100%;margin:0}

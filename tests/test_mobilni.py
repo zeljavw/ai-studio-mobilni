@@ -205,7 +205,7 @@ with sync_playwright() as p:
     page.click("#newChat"); page.evaluate("()=>{window.__abort=1}")
     ask(page, "test dvostruke greške")
     err = page.inner_text("#messages .err") if page.locator("#messages .err").count() else ""
-    check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Provjera grafike" in err and "mapAsync" in err and "(v13" in err, err)
+    check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Provjera grafike" in err and "mapAsync" in err and "(v14" in err, err)
     check("kod gubitka uređaja nema ponovnog pokretanja modela", page.evaluate("()=>window.__loads") == loads + 1, page.evaluate("()=>window.__loads"))
     check("poruka sadrži razlog koji je javila grafika", "out of memory" in err, err)
     check("nakon ponovljene greške model se označava neučitanim", not page.evaluate("()=>document.querySelector('#modelChip').classList.contains('on')"))
@@ -216,7 +216,7 @@ with sync_playwright() as p:
     # provjera grafike i osvježavanje
     page.click('.tab[data-view=settings]')
     info = page.inner_text("#deviceInfo")
-    check("postavke prikazuju verziju 13", "Verzija aplikacije: 13" in info, info)
+    check("postavke prikazuju verziju 14", "Verzija aplikacije: 14" in info, info)
     check("gumbi Provjera grafike i Osvježi aplikaciju postoje", page.is_visible("#gpuTest") and page.is_visible("#refreshApp"))
     page.click("#gpuTest"); wait_text(page, "#gpuTestOut", "Gotovo")
     out = page.inner_text("#gpuTestOut")
@@ -487,6 +487,16 @@ with sync_playwright() as p:
     n1 = len(reqs); page.fill("#input", "Pitanje uz upozorenje"); page.click("#send"); page.wait_for_selector(".askcard", timeout=5000)
     check("kartica upozorava na limit i ne šalje", "Pozor" in page.inner_text(".askcard") and len(reqs) == n1, page.inner_text(".askcard"))
     page.click(".askcard [data-a=no]")
+    # 404 (zastarjel model): gumb nudi nazive od usluge
+    state["code"] = 404; page.fill("#input", "Pitanje uz 404"); page.click("#send"); page.wait_for_selector(".askcard", timeout=5000)
+    page.click(".askcard [data-a=yes]"); wait_text(page, "#messages", "(404)"); idle(); state["code"] = None
+    check("404 nudi gumb za pronalazak modela", page.locator("#messages .fixrow button:has-text('Pronađi model')").count() == 1)
+    page.click("#messages .fixrow button:has-text('Pronađi model')"); page.wait_for_selector("#messages .fixrow .chipbtn", timeout=5000)
+    names = page.eval_on_selector_all("#messages .fixrow .chipbtn", "b=>b.map(x=>x.textContent)")
+    check("popis modela se nudi za dodir", names == ["m2", "m1"], names)
+    page.click("#messages .fixrow .chipbtn:has-text('m2')"); time.sleep(0.2)
+    st = page.evaluate("()=>JSON.parse(localStorage.getItem('onlines'))")
+    check("odabrani model se sprema u aktivnu uslugu", st["list"]["groq"]["model"] == "m2", st["list"]["groq"])
     page.click('.tab[data-view=settings]'); page.once("dialog", lambda d: d.accept()); page.click("#usageReset"); time.sleep(0.3)
     check("brisanje brojača", page.evaluate("()=>localStorage.getItem('onusage')") is None and "Danas: još ništa" in page.inner_text("#usageBody"), page.inner_text("#usageBody")[:200])
     page.select_option("#onProv", "groq"); page.click("#onClear"); time.sleep(0.3)
@@ -504,7 +514,7 @@ with sync_playwright() as p:
     page.click('.tab[data-view=settings]'); page.click("#onClear"); time.sleep(0.3)
     check("brisanje ključa sakriva prekidač i vraća zadani način", page.is_hidden("#modeBar") and page.evaluate("()=>localStorage.getItem('onmode')") is None)
     check("brisanje ključa uklanja online AI", page.evaluate("()=>localStorage.getItem('online')") is None and "nije postavljen" in page.inner_text("#onStatus"), page.inner_text("#onStatus"))
-    check("nema pogrešaka u konzoli (online)", not [e for e in errors if "401" not in e and "429" not in e], errors[:3])
+    check("nema pogrešaka u konzoli (online)", not [e for e in errors if "401" not in e and "429" not in e and "404" not in e], errors[:3])
     ctx.close()
 
     # ---- 3. rad bez mreže (service worker)
