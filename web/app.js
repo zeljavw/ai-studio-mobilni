@@ -1,7 +1,7 @@
 import "./gpu-diag.js?v=11";
 import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=11";
 
-const APP_VERSION = "15";
+const APP_VERSION = "16";
 const CHROME = (/Chrome\/([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?", ANDROID = (/Android ([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?";
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const store = {
@@ -625,14 +625,29 @@ $("#onClear").onclick = () => {
   if (st.active === prov) st.active = Object.keys(PROVIDERS).find(k => profOk(st.list[k])) || "";
   onlSave(st); fillOnlineForm(true); applyMode(); renderUsage(); toast("Ključ za " + PROVIDERS[prov].name + " je obrisan s ovog telefona.", true);
 };
+/** Popis modela. Za Google Gemini prvo izvorni Googleov popis (samo modeli koji znaju generirati tekst), pa popis iz OpenAI-kompatibilne adrese. Šalje se samo ključ. */
+async function listModels(cfg) {
+  const tries = [];
+  if (cfg.prov === "gemini") tries.push(async () => {
+    const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", { headers: { "x-goog-api-key": cfg.key } });
+    if (!r.ok) throw Object.assign(new Error("greška " + r.status), { status: r.status });
+    return ((await r.json()).models || []).filter(m => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes("generateContent")).map(m => String(m.name || "").replace(/^models\//, ""));
+  });
+  tries.push(async () => {
+    const r = await fetch(cfg.base + "/models", { headers: { Authorization: "Bearer " + cfg.key } });
+    if (!r.ok) throw Object.assign(new Error("greška " + r.status), { status: r.status });
+    return ((await r.json()).data || []).map(m => String(m.id || "").replace(/^models\//, ""));
+  });
+  let last = new Error("Usluga nije vratila popis modela.");
+  for (const t of tries) { try { const ids = [...new Set((await t()).filter(Boolean))]; if (ids.length) return ids; } catch (e) { last = e; } }
+  throw last;
+}
 $("#onModelsBtn").onclick = async () => {
   const c = onlState().list[$("#onProv").value];
   if (!c || !c.key) { toast("Prvo spremite ključ."); return; }
   $("#onStatus").textContent = "Dohvaćam popis modela (šalje se samo ključ)…";
   try {
-    const r = await fetch(c.base + "/models", { headers: { Authorization: "Bearer " + c.key } });
-    if (!r.ok) throw new Error("greška " + r.status);
-    const ids = ((await r.json()).data || []).map(m => String(m.id || "").replace(/^models\//, "")).filter(Boolean).sort();
+    const ids = (await listModels(c)).sort();
     $("#onModels").replaceChildren(...ids.map(id => { const o = document.createElement("option"); o.value = id; return o; }));
     $("#onStatus").textContent = ids.length ? "Popis modela dohvaćen (" + ids.length + "). Dodirnite polje „Model“ da odaberete." : "Usluga nije vratila popis modela.";
   } catch (e) { $("#onStatus").textContent = "Popis modela nije dohvaćen: " + (e.message || e); }
@@ -643,7 +658,8 @@ async function onlineChat(cfg, messages, onText, signal) {
     res = await fetch(cfg.base + "/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + cfg.key }, body: JSON.stringify({ model: cfg.model, messages, stream: true, temperature: 0.3, max_tokens: 1500 }), signal });
   } catch (e) {
     if (e && e.name === "AbortError") throw e;
-    throw new Error("Nema veze s uslugom (ili usluga ne dopušta pozive iz preglednika).");
+    let host = ""; try { host = new URL(cfg.base).host; } catch { /* ništa */ }
+    throw new Error("Nema veze s uslugom " + host + " (ili usluga ne dopušta pozive iz preglednika). Tehnički podatak: " + String(e && e.message || e).slice(0, 80));
   }
   if (!res.ok) {
     let t = ""; try { t = (await res.text()).slice(0, 600); } catch { /* ništa */ }
@@ -712,9 +728,12 @@ async function resolveModel(cfg) {
   if (cfg.prov !== "gemini") throw new Error("Automatski odabir modela radi samo za Google Gemini. Upišite naziv modela u Postavkama.");
   const key = cfg.prov + "|" + cfg.base, cache = store.get("onauto", {});
   if (cache[key] && Date.now() - cache[key].t < 12 * 3600e3) return cache[key].id;
-  let r; try { r = await fetch(cfg.base + "/models", { headers: { Authorization: "Bearer " + cfg.key } }); } catch { throw new Error("Nema veze s uslugom (ili usluga ne dopušta pozive iz preglednika)."); }
-  if (!r.ok) throw Object.assign(new Error("Popis modela nije dohvaćen (greška " + r.status + "). Provjerite ključ u Postavkama."), { status: r.status === 404 ? 0 : r.status });
-  const ids = ((await r.json()).data || []).map(m => String(m.id || "").replace(/^models\//, "")).filter(Boolean);
+  let ids;
+  try { ids = await listModels(cfg); }
+  catch (e) {
+    if (e && (e.status === 400 || e.status === 401 || e.status === 403)) throw new Error("Usluga nije prihvatila ključ (" + e.status + "). Provjerite ključ u Postavkama.");
+    return "gemini-flash-latest";   // popis nije dostupan: probaj Googleov alias za najnoviji flash (ne sprema se)
+  }
   const id = pickLatestFlash(ids) || "gemini-flash-latest";
   cache[key] = { id, t: Date.now() }; store.set("onauto", cache); return id;
 }
@@ -725,9 +744,7 @@ function addModelFix(bubble, cfg, fix429) {
   b.onclick = async () => {
     b.disabled = true; b.textContent = "Tražim…";
     try {
-      const r = await fetch(cfg.base + "/models", { headers: { Authorization: "Bearer " + cfg.key } });
-      if (!r.ok) throw new Error("greška " + r.status);
-      const ids = [...new Set(((await r.json()).data || []).map(m => String(m.id || "").replace(/^models\//, "")).filter(Boolean))].sort().reverse();
+      const ids = (await listModels(cfg)).sort().reverse();
       const good = ids.filter(i => /flash|lite|mini|instant|versatile/i.test(i) && !/image|tts|embed|live|audio|vision|preview|exp/i.test(i));
       const pick = (good.length ? good : ids).slice(0, 6);
       row.replaceChildren(mk("div", pick.length ? "Dodirnite model koji želite koristiti:" : "Usluga nije vratila popis modela.", "hint"));

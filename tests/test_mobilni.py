@@ -205,7 +205,7 @@ with sync_playwright() as p:
     page.click("#newChat"); page.evaluate("()=>{window.__abort=1}")
     ask(page, "test dvostruke greške")
     err = page.inner_text("#messages .err") if page.locator("#messages .err").count() else ""
-    check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Provjera grafike" in err and "mapAsync" in err and "(v15" in err, err)
+    check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Provjera grafike" in err and "mapAsync" in err and "(v16" in err, err)
     check("kod gubitka uređaja nema ponovnog pokretanja modela", page.evaluate("()=>window.__loads") == loads + 1, page.evaluate("()=>window.__loads"))
     check("poruka sadrži razlog koji je javila grafika", "out of memory" in err, err)
     check("nakon ponovljene greške model se označava neučitanim", not page.evaluate("()=>document.querySelector('#modelChip').classList.contains('on')"))
@@ -216,7 +216,7 @@ with sync_playwright() as p:
     # provjera grafike i osvježavanje
     page.click('.tab[data-view=settings]')
     info = page.inner_text("#deviceInfo")
-    check("postavke prikazuju verziju 15", "Verzija aplikacije: 15" in info, info)
+    check("postavke prikazuju verziju 16", "Verzija aplikacije: 16" in info, info)
     check("gumbi Provjera grafike i Osvježi aplikaciju postoje", page.is_visible("#gpuTest") and page.is_visible("#refreshApp"))
     page.click("#gpuTest"); wait_text(page, "#gpuTestOut", "Gotovo")
     out = page.inner_text("#gpuTestOut")
@@ -355,8 +355,14 @@ with sync_playwright() as p:
     ctx, page, errors = new_page(browser, URL)
     reqs = []; state = {"fail": False, "models_calls": 0}
     def online_handler(route, request):
-        cors = {"access-control-allow-origin": "*", "access-control-allow-headers": "authorization,content-type", "access-control-allow-methods": "GET,POST,OPTIONS"}
+        cors = {"access-control-allow-origin": "*", "access-control-allow-headers": "authorization,content-type,x-goog-api-key", "access-control-allow-methods": "GET,POST,OPTIONS"}
         if request.method == "OPTIONS": return route.fulfill(status=204, headers=cors)
+        if state.get("down") and ("/models" in request.url): return route.abort()
+        if "/v1beta/models" in request.url and "/openai/" not in request.url:
+            state["native_calls"] = state.get("native_calls", 0) + 1
+            if state.get("native_fail"): return route.fulfill(status=500, headers=cors, content_type="application/json", body="{}")
+            ids = state.get("ids") or ["m1", "m2"]
+            return route.fulfill(status=200, headers=cors, content_type="application/json", body=json.dumps({"models": [{"name": "models/" + i, "supportedGenerationMethods": ["generateContent"]} for i in ids]}))
         if request.url.endswith("/models"):
             state["models_calls"] += 1
             ids = state.get("ids") or ["m1", "models/m2"]
@@ -520,18 +526,27 @@ with sync_playwright() as p:
     check("Gemini je zadano na automatski model", page.input_value("#onModel") == "auto", page.input_value("#onModel"))
     page.fill("#onKey", "kljuc-gemini"); page.click("#onSave"); time.sleep(0.3)
     page.click('.tab[data-view=chat]'); page.click("#newChat"); page.click("#modeBtn"); page.click("#modeBtn")
-    m0 = state["models_calls"]; n0 = len(reqs)
+    m0 = state.get("native_calls", 0); n0 = len(reqs)
     page.fill("#input", "Pitanje za gemini"); page.click("#send"); wait_text(page, "#messages", "Online odgovor je točan."); idle()
     check("auto: odabran je najnoviji flash (3.10, bez lite/image/preview)", reqs[n0][1]["model"] == "gemini-3.10-flash" and reqs[n0][0] == "Bearer kljuc-gemini", reqs[n0][1]["model"])
     check("auto: odgovor je označen izabranim modelom", "gemini-3.10-flash" in page.inner_text("#messages .meta") or "gemini-3.10-flash" in page.inner_text("#messages"), page.inner_text("#messages")[-200:])
     page.fill("#input", "Drugo pitanje"); page.click("#send"); idle(); time.sleep(0.4)
-    check("auto: popis modela se ne dohvaća svaki put", state["models_calls"] == m0 + 1 and len(reqs) == n0 + 2, (state["models_calls"] - m0, len(reqs) - n0))
+    check("auto: popis modela se ne dohvaća svaki put", state.get("native_calls", 0) == m0 + 1 and len(reqs) == n0 + 2, (state.get("native_calls", 0) - m0, len(reqs) - n0))
     check("auto: brojač u chatu zbraja zahtjeve", page.inner_text("#svcBtn") == "Google Gemini · danas 2", page.inner_text("#svcBtn"))
     state["code"] = 404; page.fill("#input", "Pitanje uz 404 auto"); page.click("#send"); wait_text(page, "#messages", "(404)"); idle(); state["code"] = None
     check("auto: 404 zaboravlja spremljeni model", page.evaluate("()=>Object.keys(JSON.parse(localStorage.getItem('onauto')||'{}')).length") == 0)
     state["ids"] = ["gemini-4.0-flash", "gemini-3.10-flash"]
     page.fill("#input", "Opet"); page.click("#send"); idle(); time.sleep(0.4)
     check("auto: nakon 404 ponovno bira s popisa", reqs[-1][1]["model"] == "gemini-4.0-flash", reqs[-1][1]["model"])
+    # popis modela: izvorni Googleov nije dostupan -> OpenAI-kompatibilni; oba nedostupna -> alias bez spremanja
+    page.evaluate("()=>localStorage.removeItem('onauto')"); state["native_fail"] = True; state["ids"] = ["gemini-3.7-flash"]
+    page.fill("#input", "Rezervni popis"); page.click("#send"); idle(); time.sleep(0.4)
+    check("auto: ako izvorni popis ne radi, koristi se OpenAI-kompatibilni", reqs[-1][1]["model"] == "gemini-3.7-flash", reqs[-1][1]["model"])
+    page.evaluate("()=>localStorage.removeItem('onauto')"); state["down"] = True
+    page.fill("#input", "Bez popisa"); page.click("#send"); idle(); time.sleep(0.4)
+    check("auto: bez popisa modela koristi se alias gemini-flash-latest", reqs[-1][1]["model"] == "gemini-flash-latest", reqs[-1][1]["model"])
+    check("auto: alias se ne sprema kao pronađeni model", page.evaluate("()=>Object.keys(JSON.parse(localStorage.getItem('onauto')||'{}')).length") == 0)
+    state["down"] = False; state["native_fail"] = False; state["ids"] = ["gemini-4.0-flash", "gemini-3.10-flash"]
     state["code"] = 429; page.fill("#input", "Pitanje uz 429 auto"); page.click("#send"); wait_text(page, "#messages", "(429)"); idle(); state["code"] = None
     err = page.inner_text("#messages .err:last-of-type") if False else page.eval_on_selector_all("#messages .err", "e=>e[e.length-1].textContent")
     check("429 prikazuje poruku usluge", "Quota exceeded for model, limit: 0" in err, err)
@@ -543,7 +558,7 @@ with sync_playwright() as p:
     page.click('.tab[data-view=settings]'); page.click("#onClear"); time.sleep(0.3)
     check("brisanje ključa sakriva prekidač i vraća zadani način", page.is_hidden("#modeBar") and page.evaluate("()=>localStorage.getItem('onmode')") is None)
     check("brisanje ključa uklanja online AI", page.evaluate("()=>localStorage.getItem('online')") is None and "nije postavljen" in page.inner_text("#onStatus"), page.inner_text("#onStatus"))
-    check("nema pogrešaka u konzoli (online)", not [e for e in errors if "401" not in e and "429" not in e and "404" not in e], errors[:3])
+    check("nema pogrešaka u konzoli (online)", not [e for e in errors if not any(c in e for c in ("401", "429", "404", "500", "ERR_FAILED"))], errors[:3])
     ctx.close()
 
     # ---- 3. rad bez mreže (service worker)
