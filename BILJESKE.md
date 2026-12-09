@@ -28,6 +28,11 @@ Korisnik piše hrvatski; odgovaraj jednostavnim hrvatskim. Povezano: računalna 
 - Model na telefonu bez računala (korisnikov izbor). APK se nije mogao graditi u radnom prostoru (Android SDK/Maven blokirani), pa se gradi na GitHub Actions.
 - setup-android@v3 je padao ("Failed to find package 'tools'"): zamijenjen ručnim sdkmanager korakom na runneru.
 
+## Pronađeno na pravom telefonu (prvi pokušaj korisnika)
+- APK se instalira i otvara, model gemma-2-2b se učita (zelena točka), ali prvi odgovor pada s: `AbortError: Failed to execute 'mapAsync' on 'GPUBuffer': Buffer was unmapped before mapping was resolved.`
+- Uzrok nije utvrđen (sumnja: grafički procesor/radnja prekinuta ili nedostatak GPU memorije). Dodano: samooporavak (nova radnja + ponovno učitavanje iz predmemorije, upit se ponavlja jednom), razumljiva poruka s tehničkim podatkom, podaci o grafici u Postavkama (Grafika, najveći međuspremnik). Test: `generateSafe` u `tests/test_mobilni.py`.
+- Ako se greška ponavlja: pitati korisnika za model telefona, točan tekst greške i "Grafika" iz Postavki; isprobati "Štedi memoriju" (-1k varijanta, manji kontekst) i manje modele (Qwen3 1.7B, Llama 3.2 1B).
+
 ## Nije provjereno
 - Pokretanje APK-a i stvarno učitavanje/brzina modela na pravom telefonu (WebGPU, memorija), instalacija na početni zaslon.
 - Prijenos razgovora s računala nije moguć (nema sinkronizacije).

@@ -25,6 +25,7 @@ export async function deleteModelAllInfoInCache(id) { localStorage.removeItem(KE
 export class WebWorkerMLCEngineHandler { onmessage() {} }
 export async function CreateWebWorkerMLCEngine(worker, id, opts) {
   if (window.__failLoad) throw new Error("Out of memory: alloc failed");
+  window.__loads = (window.__loads || 0) + 1;
   for (const p of [0.1, 0.5, 0.9, 1]) { opts.initProgressCallback({ progress: p, text: "Preuzimam " + Math.round(p*100) }); await new Promise(r => setTimeout(r, 30)); }
   localStorage.setItem(KEY(id), "1");
   let stop = false;
@@ -34,6 +35,13 @@ export async function CreateWebWorkerMLCEngine(worker, id, opts) {
     interruptGenerate() { stop = true; },
     chat: { completions: { async create(body) {
       window.__calls = (window.__calls || []).concat([body]); stop = false;
+      if (window.__abort > 0) {
+        window.__abort--;
+        return (async function* () {
+          yield { choices: [{ delta: { content: "Zag" } }] };
+          throw new DOMException("Failed to execute 'mapAsync' on 'GPUBuffer': Buffer was unmapped before mapping was resolved.", "AbortError");
+        })();
+      }
       const text = window.__reply || "Zagreb je glavni grad Hrvatske. Strelica: $\\rightarrow$ gotovo.";
       return (async function* () {
         for (let i = 0; i < text.length; i += 7) {
@@ -153,6 +161,22 @@ with sync_playwright() as p:
     check("novi razgovor čisti zaslon", page.locator("#messages .msg").count() == 0 and page.is_visible("#hero"))
     page.click('.tab[data-view=saved]'); page.click("#chatList .open")
     check("otvaranje spremljenog razgovora", page.locator("#messages .msg").count() == 4 and "Zagreb" in page.inner_text("#messages"))
+
+    # greška grafičkog procesora usred odgovora (kao na pravom telefonu): oporavak i ponavljanje
+    page.click("#newChat"); page.evaluate("()=>{window.__abort=1;window.__reply='Zagreb je glavni grad.'}")
+    loads = page.evaluate("()=>window.__loads")
+    ask(page, "test oporavka")
+    check("nakon greške grafike model se sam ponovno pokrene", page.evaluate("()=>window.__loads") == loads + 1, page.evaluate("()=>window.__loads"))
+    check("nakon oporavka stiže odgovor", "Zagreb" in page.inner_text("#messages .msg.bot .bubble") and page.locator("#messages .err").count() == 0, page.inner_text("#messages .msg.bot .bubble"))
+    check("nakon oporavka model je i dalje učitan", page.evaluate("()=>document.querySelector('#modelChip').classList.contains('on')"))
+    page.click("#newChat"); page.evaluate("()=>{window.__abort=2}")
+    ask(page, "test dvostruke greške")
+    err = page.inner_text("#messages .err") if page.locator("#messages .err").count() else ""
+    check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Štedi memoriju" in err and "mapAsync" in err, err)
+    check("nakon ponovljene greške model se označava neučitanim", not page.evaluate("()=>document.querySelector('#modelChip').classList.contains('on')"))
+    page.click("#newChat"); page.evaluate("()=>{window.__reply='Opet radi.'}")
+    ask(page, "ponovno")
+    check("sljedeće pitanje samo ponovno učita model i radi", "Opet radi" in page.inner_text("#messages .msg.bot .bubble"), page.inner_text("#messages"))
 
     # petlja
     page.click("#newChat"); page.evaluate("()=>{window.__reply='Evo odgovora. ' + 'ponavljam ponavljam ponavljam. '.repeat(40)}")

@@ -79,7 +79,10 @@ async function checkGpu() {
   try {
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) return gpu = { ok: false, f16: false, reason: "Telefon ne daje pristup grafičkom procesoru (WebGPU). Ažurirajte Chrome i Android." };
-    return gpu = { ok: true, f16: adapter.features.has("shader-f16"), reason: "", limit: adapter.limits?.maxBufferSize || 0 };
+    let info = {};
+    try { info = adapter.info || (adapter.requestAdapterInfo ? await adapter.requestAdapterInfo() : {}) || {}; } catch { /* nije bitno */ }
+    const name = [info.vendor, info.architecture, info.device || info.description].filter(Boolean).join(" ");
+    return gpu = { ok: true, f16: adapter.features.has("shader-f16"), reason: "", limit: adapter.limits?.maxBufferSize || 0, storage: adapter.limits?.maxStorageBufferBindingSize || 0, name };
   } catch (e) { return gpu = { ok: false, f16: false, reason: "WebGPU nije dostupan: " + (e.message || e) }; }
 }
 async function getWebllm() {
@@ -141,6 +144,17 @@ function setProgress(fraction, text) {
 function hideProgress() { for (const bar of ["#modelBar", "#bannerBar"]) $(bar).hidden = true; $("#modelProgress").textContent = ""; }
 
 async function cached(m) { try { return !!m && await (await getWebllm()).hasModelInCache(m.model_id); } catch { return false; } }
+let worker = null, loadedModel = null;
+/** Stvara novu radnju i učitava model (težine dolaze iz memorije preglednika). Stara radnja se gasi da se oslobodi grafički procesor. */
+async function createEngine(m, onProgress) {
+  const lib = await getWebllm();
+  if (engine) { try { await engine.unload(); } catch { /* ništa */ } }
+  if (worker) { try { worker.terminate(); } catch { /* ništa */ } }
+  engine = null; loadedId = ""; worker = null;
+  worker = new Worker(new URL("./llm-worker.js", import.meta.url), { type: "module" });
+  engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: onProgress });
+  loadedId = m.model_id; loadedModel = m;
+}
 async function loadModel() {
   if (loading || busy) return false;
   if (!gpu.ok) { toast(gpu.reason); return false; }
@@ -148,12 +162,8 @@ async function loadModel() {
   loading = true; lock(); setChip("load", "Učitavam…");
   try {
     try { await navigator.storage?.persist?.(); } catch { /* nije bitno */ }
-    const lib = await getWebllm();
-    if (engine) { try { await engine.unload(); } catch { /* ništa */ } engine = null; loadedId = ""; }
     setProgress(0, "Pripremam…"); showBanner();
-    const worker = new Worker(new URL("./llm-worker.js", import.meta.url), { type: "module" });
-    engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: r => setProgress(r.progress, r.text) });
-    loadedId = m.model_id;
+    await createEngine(m, r => setProgress(r.progress, r.text));
     store.set("model", { key: $("#modelSel").value, save: $("#saveMem").checked });
     toast("Model je spreman.", true);
     return true;
@@ -189,7 +199,7 @@ async function refreshSettings() {
   $("#unloadModel").hidden = !engine; $("#deleteModel").hidden = !isCached;
   $("#unloadModel").disabled = $("#deleteModel").disabled = loading || busy;
   $("#modelStatus").textContent = !gpu.ok ? gpu.reason : engine ? "Učitan: " + label(loadedId) + ". Sve se računa na telefonu." : isCached ? "Model je već preuzet i radi bez interneta." : "Model još nije preuzet.";
-  let info = `WebGPU: ${gpu.ok ? "da" + (gpu.f16 ? " (f16)" : " (bez f16)") : "ne"}\nMemorija uređaja: ${navigator.deviceMemory ? "oko " + navigator.deviceMemory + " GB" : "nepoznato"}\n`;
+  let info = `WebGPU: ${gpu.ok ? "da" + (gpu.f16 ? " (f16)" : " (bez f16)") : "ne"}\n${gpu.name ? "Grafika: " + gpu.name + "\n" : ""}${gpu.limit ? "Najveći međuspremnik: " + gb(gpu.limit / 1048576) + "\n" : ""}Memorija uređaja: ${navigator.deviceMemory ? "oko " + navigator.deviceMemory + " GB" : "nepoznato"}\n`;
   try { const e = await navigator.storage.estimate(); info += `Prostor preglednika: ${gb(e.usage / 1048576)} od ${gb(e.quota / 1048576)}\n`; } catch { /* ništa */ }
   info += `Instalirano kao aplikacija: ${matchMedia("(display-mode: standalone)").matches ? "da" : "ne"}\nNa mreži: ${navigator.onLine ? "da" : "ne"}`;
   $("#deviceInfo").textContent = info;
@@ -262,6 +272,27 @@ async function generate(messages, onText, modelId) {
   return { text: cleanMath(withoutThinking(raw)).trim(), looped };
 }
 
+// Greške kad grafički procesor prekine rad usred odgovora (npr. "mapAsync ... unmapped"): model se ponovno pokrene i upit ponovi jednom.
+const GPU_ERR = /mapAsync|unmapped|AbortError|GPUDevice|device (?:was )?lost|destroyed|context lost/i;
+const errText = e => String(e && (e.name ? e.name + ": " : "") + (e && e.message || e));
+async function generateSafe(messages, onText, onStatus) {
+  try { return await generate(messages, onText, loadedId); }
+  catch (e) {
+    if (!GPU_ERR.test(errText(e)) || !loadedModel) throw e;
+    onStatus("Grafički procesor je prekinuo rad. Ponovno pokrećem model…");
+    try { await createEngine(loadedModel, r => onStatus("Ponovno učitavam model… " + Math.round((r.progress || 0) * 100) + " %")); }
+    catch (e2) { engine = null; loadedId = ""; refreshChip(); showBanner(); throw e2; }
+    refreshChip(); onStatus("");
+    return await generate(messages, onText, loadedId);
+  }
+}
+const friendlyError = e => {
+  const t = errText(e);
+  if (GPU_ERR.test(t)) return "Grafički procesor telefona prekida rad čim model počne odgovarati. Pokušajte: Postavke, uključite „Štedi memoriju“, pa „Preuzmi i učitaj“; zatvorite druge aplikacije; ili odaberite manji model.\n\nTehnički podatak: " + t.slice(0, 200) + (gpu.name ? "\nGrafika: " + gpu.name : "");
+  if (/memory|OOM|alloc/i.test(t)) return "Telefonu je ponestalo memorije. Učitajte manji model u Postavkama.\n\nTehnički podatak: " + t.slice(0, 200);
+  return t;
+};
+
 function setBusy(value) {
   busy = value; lock();
   $("#send").classList.toggle("stop", value);
@@ -286,15 +317,15 @@ async function send() {
   let answer = "", note = "";
   try {
     const messages = buildMessages(history, text, BUDGET_CHARS);
-    const res = await generate(messages, t => { const follow = atEnd(); bubble.innerHTML = markdown(t); if (follow) toEnd(); }, loadedId);
+    const res = await generateSafe(messages, t => { const follow = atEnd(); bubble.innerHTML = markdown(t); if (follow) toEnd(); }, st => { if (st) { bubble.textContent = st; } });
     answer = res.text;
     if (res.looped) note = "Odgovor je prekinut jer se model počeo ponavljati. Pokušajte pitati drukčije.";
     if (!answer) throw new Error("Model nije dao odgovor. Pokušajte ponovno.");
   } catch (e) {
     const msg = String(e && e.message || e);
-    bubble.innerHTML = ""; const err = document.createElement("div"); err.className = "err"; err.textContent = /memory|OOM|device|lost/i.test(msg) ? "Telefonu je ponestalo memorije. Učitajte manji model u Postavkama." : msg;
+    bubble.innerHTML = ""; const err = document.createElement("div"); err.className = "err"; err.textContent = friendlyError(e); err.style.whiteSpace = "pre-wrap";
     bubble.appendChild(err);
-    if (/lost|device/i.test(msg)) { engine = null; loadedId = ""; refreshChip(); showBanner(); }
+    if (GPU_ERR.test(msg)) { engine = null; loadedId = ""; refreshChip(); showBanner(); }
     setBusy(false); return;
   }
   bubble.innerHTML = markdown(answer);
@@ -373,9 +404,9 @@ async function runTool() {
   setBusy(true); $("#toolStop").hidden = false; $("#toolRun").hidden = true;
   try {
     const messages = buildMessages([], TOOLS[$("#toolSel").value] + "\n\n" + text, BUDGET_CHARS);
-    const res = await generate(messages, t => $("#toolOutText").innerHTML = markdown(t), loadedId);
+    const res = await generateSafe(messages, t => $("#toolOutText").innerHTML = markdown(t), st => { if (st) $("#toolOutText").textContent = st; });
     toolText = res.text; $("#toolOutText").innerHTML = markdown(toolText || "(nema odgovora)");
-  } catch (e) { $("#toolOutText").textContent = String(e && e.message || e); toolText = ""; }
+  } catch (e) { $("#toolOutText").textContent = friendlyError(e); $("#toolOutText").style.whiteSpace = "pre-wrap"; toolText = ""; }
   setBusy(false); $("#toolStop").hidden = true; $("#toolRun").hidden = false;
 }
 $("#toolRun").onclick = runTool; $("#toolStop").onclick = stop; $("#toolCopy").onclick = () => toolText && copyText(toolText);
