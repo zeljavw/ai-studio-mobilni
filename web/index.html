@@ -10,9 +10,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<meta name="app-version" content="10">
-<link rel="stylesheet" href="themes.css?v=10">
-<link rel="stylesheet" href="style.css?v=10">
+<meta name="app-version" content="11">
+<link rel="stylesheet" href="themes.css?v=11">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -111,6 +111,31 @@
         </div>
       </div>
 
+      <div class="panel" id="onlinePanel">
+        <h2>Online AI (po želji)</h2>
+        <p class="hint">Nikad se ne šalje samo od sebe: prije svakog slanja aplikacija pita „Poslati ovo online AI-ju?“ i pokaže što se šalje. Račun i ključ otvarate sami na stranici usluge. Ključ se sprema samo na ovaj telefon, u ovaj preglednik.</p>
+        <label class="lab" for="onProv">Usluga</label>
+        <select class="field" id="onProv">
+          <option value="groq">Groq</option>
+          <option value="gemini">Google Gemini</option>
+          <option value="openrouter">OpenRouter</option>
+          <option value="custom">Druga (kompatibilna s OpenAI)</option>
+        </select>
+        <label class="lab" for="onBase">Adresa usluge</label>
+        <input class="field" id="onBase" type="url" autocapitalize="off" autocomplete="off" spellcheck="false">
+        <label class="lab" for="onModel">Model</label>
+        <input class="field" id="onModel" list="onModels" autocapitalize="off" autocomplete="off" spellcheck="false">
+        <datalist id="onModels"></datalist>
+        <label class="lab" for="onKey">Ključ (API key)</label>
+        <input class="field" id="onKey" type="password" autocapitalize="off" autocomplete="off" spellcheck="false">
+        <div class="row">
+          <button class="btn primary" id="onSave" type="button">Spremi</button>
+          <button class="btn" id="onModelsBtn" type="button">Popis modela</button>
+          <button class="btn" id="onClear" type="button">Obriši ključ</button>
+        </div>
+        <p class="hint" id="onStatus"></p>
+      </div>
+
       <div class="panel">
         <h2>Teme</h2>
         <div class="row" id="modeSwitch" role="group" aria-label="Način prikaza">
@@ -155,6 +180,6 @@
   <button class="tab" data-view="settings" type="button"><svg><use href="#i-gear"/></svg><span>Postavke</span></button>
 </nav>
 <div class="toast" id="toast" role="alert"></div>
-<script type="module" src="app.js?v=10"></script>
+<script type="module" src="app.js?v=11"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
-import "./gpu-diag.js?v=10";
-import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=10";
+import "./gpu-diag.js?v=11";
+import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=11";
 
-const APP_VERSION = "10";
+const APP_VERSION = "11";
 const CHROME = (/Chrome\/([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?", ANDROID = (/Android ([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?";
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const store = {
@@ -258,7 +258,7 @@ async function createEngine(m, onProgress) {
     // bez radnika: model radi u glavnoj niti (sučelje je tijekom odgovora malo manje glatko, ali neki telefoni tako ne padaju)
     engine = await lib.CreateMLCEngine(m.model_id, { initProgressCallback: onProgress });
   } else {
-    worker = new Worker(new URL("./llm-worker.js?v=10", import.meta.url), { type: "module" });
+    worker = new Worker(new URL("./llm-worker.js?v=11", import.meta.url), { type: "module" });
     engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: onProgress });
   }
   loadedId = m.model_id; loadedModel = m;
@@ -464,10 +464,11 @@ function botBox() {
 }
 const atEnd = () => { const s = $("#chatScroll"); return s.scrollHeight - s.scrollTop - s.clientHeight < 90; };
 const toEnd = () => { const s = $("#chatScroll"); s.scrollTop = s.scrollHeight; };
-function addActions(box, text) {
+function addActions(box, text, onOnline) {
   const meta = box.querySelector(".meta"); meta.replaceChildren();
   const copyBtn = document.createElement("button"); copyBtn.type = "button"; copyBtn.textContent = "Kopiraj";
   copyBtn.onclick = () => copyText(text); meta.appendChild(copyBtn);
+  if (onOnline) { const b = document.createElement("button"); b.type = "button"; b.textContent = "Pitaj online AI"; b.onclick = onOnline; meta.appendChild(b); }
 }
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); toast("Kopirano.", true); }
@@ -529,13 +530,134 @@ function setBusy(value) {
 }
 function lock() { $("#loadModel").disabled = loading || busy || !ready(); $("#toolRun").disabled = busy || loading; }
 
+
+/* ---------------- online AI (po želji; uvijek tek nakon pitanja "Poslati ovo online AI-ju?") ---------------- */
+const PROVIDERS = {
+  groq: { name: "Groq", base: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+  gemini: { name: "Google Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
+  openrouter: { name: "OpenRouter", base: "https://openrouter.ai/api/v1", model: "meta-llama/llama-3.3-70b-instruct" },
+  custom: { name: "Druga usluga", base: "", model: "" },
+};
+const ONLINE_BUDGET = 24000;   // online modeli imaju velik kontekst, pa šaljemo više razgovora nego lokalnom
+let onlineAbort = null;
+const onlineCfg = () => { const c = store.get("online", null); return c && c.key && c.base && c.model ? c : null; };
+const provName = c => (PROVIDERS[c.prov] || PROVIDERS.custom).name;
+function fillOnlineForm() {
+  const c = store.get("online", null) || {};
+  $("#onProv").value = c.prov || "groq";
+  const preset = PROVIDERS[$("#onProv").value];
+  $("#onBase").value = c.base || preset.base; $("#onModel").value = c.model || preset.model; $("#onKey").value = "";
+  $("#onKey").placeholder = c.key ? "Ključ je spremljen (ostavite prazno da ga zadržite)" : "Zalijepite ključ ovdje";
+  $("#onBase").readOnly = $("#onProv").value !== "custom";
+  $("#onStatus").textContent = onlineCfg() ? "Online AI je postavljen: " + provName(c) + ". Šalje se samo kad vi potvrdite." : "Online AI nije postavljen.";
+}
+$("#onProv").onchange = () => { const p = PROVIDERS[$("#onProv").value]; $("#onBase").value = p.base; $("#onModel").value = p.model; $("#onBase").readOnly = $("#onProv").value !== "custom"; };
+$("#onSave").onclick = () => {
+  const old = store.get("online", null) || {};
+  const base = $("#onBase").value.trim().replace(/\/+$/, ""), model = $("#onModel").value.trim(), key = $("#onKey").value.trim() || old.key || "";
+  if (!/^https:\/\//.test(base)) { toast("Adresa usluge mora početi s https://"); return; }
+  if (!model) { toast("Upišite naziv modela."); return; }
+  if (!key) { toast("Zalijepite ključ koji ste dobili od usluge."); return; }
+  store.set("online", { prov: $("#onProv").value, base, model, key });
+  fillOnlineForm(); toast("Online AI je spremljen.", true);
+};
+$("#onClear").onclick = () => { store.del("online"); fillOnlineForm(); toast("Ključ je obrisan s ovog telefona.", true); };
+$("#onModelsBtn").onclick = async () => {
+  const c = store.get("online", null);
+  if (!c || !c.key) { toast("Prvo spremite ključ."); return; }
+  $("#onStatus").textContent = "Dohvaćam popis modela (šalje se samo ključ)…";
+  try {
+    const r = await fetch(c.base + "/models", { headers: { Authorization: "Bearer " + c.key } });
+    if (!r.ok) throw new Error("greška " + r.status);
+    const ids = ((await r.json()).data || []).map(m => String(m.id || "").replace(/^models\//, "")).filter(Boolean).sort();
+    $("#onModels").replaceChildren(...ids.map(id => { const o = document.createElement("option"); o.value = id; return o; }));
+    $("#onStatus").textContent = ids.length ? "Popis modela dohvaćen (" + ids.length + "). Dodirnite polje „Model“ da odaberete." : "Usluga nije vratila popis modela.";
+  } catch (e) { $("#onStatus").textContent = "Popis modela nije dohvaćen: " + (e.message || e); }
+};
+async function onlineChat(cfg, messages, onText, signal) {
+  let res;
+  try {
+    res = await fetch(cfg.base + "/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + cfg.key }, body: JSON.stringify({ model: cfg.model, messages, stream: true, temperature: 0.3, max_tokens: 1500 }), signal });
+  } catch (e) {
+    if (e && e.name === "AbortError") throw e;
+    throw new Error("Nema veze s uslugom (ili usluga ne dopušta pozive iz preglednika).");
+  }
+  if (!res.ok) {
+    let t = ""; try { t = (await res.text()).slice(0, 200); } catch { /* ništa */ }
+    throw new Error(res.status === 401 || res.status === 403 ? "Usluga nije prihvatila ključ (" + res.status + "). Provjerite ključ u Postavkama." :
+      res.status === 429 ? "Usluga javlja ograničenje zahtjeva ili potrošnje (429). Pokušajte kasnije." :
+      res.status === 404 ? "Usluga ne poznaje model ili adresu (404). Provjerite model u Postavkama (gumb za popis modela)." : "Greška usluge " + res.status + ": " + t);
+  }
+  const reader = res.body.getReader(), dec = new TextDecoder();
+  let buf = "", text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith("data:")) continue;
+      const data = line.slice(5).trim();
+      if (data === "[DONE]") return text;
+      try { const piece = JSON.parse(data).choices?.[0]?.delta?.content || ""; if (piece) { text += piece; onText(cleanMath(text)); } } catch { /* nepotpun redak */ }
+    }
+  }
+  return text;
+}
+/** Kartica "Poslati ovo online AI-ju?": pokazuje što bi se poslalo i ne šalje ništa dok korisnik ne pritisne "Da". */
+function offerOnline(box, text, history, reason) {
+  const cfg = onlineCfg(); if (!cfg) return;
+  box.querySelectorAll(".askcard").forEach(c => c.remove());
+  const kept = buildMessages(history, text, ONLINE_BUDGET).length - 2;
+  const card = document.createElement("div"); card.className = "askcard";
+  const preview = text.length > 300 ? text.slice(0, 299) + "…" : text;
+  card.innerHTML = '<b>Poslati ovo online AI-ju?</b>' + (reason ? '<div class="hint"></div>' : "") +
+    '<div class="hint">Usluga: <span class="svc"></span></div><div class="hint">Šalje se vaše pitanje:</div><pre class="q"></pre>' +
+    '<div class="hint">' + (kept > 0 ? "uz " + kept + " prethodnih poruka iz ovog razgovora i kratku uputu." : "uz kratku uputu.") + ' Ništa drugo se ne šalje.</div>' +
+    '<div class="row"><button class="btn primary" type="button" data-a="yes">Da, pošalji</button><button class="btn" type="button" data-a="no">Ne</button></div>';
+  if (reason) card.querySelector(".hint").textContent = reason;
+  card.querySelector(".svc").textContent = provName(cfg) + ", model " + cfg.model;
+  card.querySelector(".q").textContent = preview;
+  card.querySelector('[data-a="no"]').onclick = () => { card.remove(); if (!$("#input").value) $("#input").value = text; toast("Ništa nije poslano."); grow(); };
+  card.querySelector('[data-a="yes"]').onclick = () => { card.remove(); runOnline(text, history); };
+  box.appendChild(card); toEnd();
+}
+async function runOnline(text, history) {
+  const cfg = onlineCfg(); if (!cfg || busy || loading) return;
+  const out = botBox(), bubble = out.querySelector(".bubble");
+  bubble.innerHTML = '<div class="typing" aria-label="Čekam odgovor"><span></span><span></span><span></span></div>';
+  toEnd(); setBusy(true); onlineAbort = new AbortController();
+  let answer = "";
+  try {
+    answer = (await onlineChat(cfg, buildMessages(history, text, ONLINE_BUDGET), t => { answer = t; const follow = atEnd(); bubble.innerHTML = markdown(t); if (follow) toEnd(); }, onlineAbort.signal)).trim();
+    if (!answer) throw new Error("Usluga nije dala odgovor.");
+  } catch (e) {
+    if (!(e && e.name === "AbortError" && answer)) {
+      bubble.innerHTML = ""; const err = document.createElement("div"); err.className = "err"; err.textContent = String(e && e.message || e); bubble.appendChild(err);
+      setBusy(false); onlineAbort = null; return;
+    }
+  }
+  onlineAbort = null;
+  bubble.innerHTML = markdown(answer);
+  addActions(out, answer);
+  const tag = document.createElement("span"); tag.textContent = "Odgovorio online AI (" + provName(cfg) + ")"; out.querySelector(".meta").appendChild(tag);
+  const last = chat.messages[chat.messages.length - 2];
+  if (last && last.role === "user" && last.text === text) chat.messages[chat.messages.length - 1] = { role: "assistant", text: answer, online: true };
+  else { if (!chat.messages.length) chat.title = titleFrom(text); chat.messages.push({ role: "user", text }, { role: "assistant", text: answer, online: true }); }
+  saveChat(); $("#title").textContent = chat.title;
+  setBusy(false);
+}
+fillOnlineForm();
+
 async function send() {
   const text = $("#input").value.trim();
   if (!text || busy || loading) return;
   if (!engine) {
-    if (!ready()) { toast(notReady()); show("settings"); return; }
+    const offerNow = reason => { userMessage(text); $("#input").value = ""; grow(); offerOnline(botBox(), text, chat.messages.map(m => ({ role: m.role, content: m.text })), reason); };
+    if (!ready()) { if (onlineCfg()) return offerNow("Model na telefonu nije dostupan."); toast(notReady()); show("settings"); return; }
     if (await cached(chosen())) { if (!await loadModel()) return; }
-    else { toast("Prvo preuzmite model u Postavkama."); show("settings"); return; }
+    else { if (onlineCfg()) return offerNow("Model na telefonu još nije preuzet."); toast("Prvo preuzmite model u Postavkama."); show("settings"); return; }
   }
   userMessage(text); $("#input").value = ""; grow();
   const box = botBox(), bubble = box.querySelector(".bubble");
@@ -554,10 +676,12 @@ async function send() {
     bubble.innerHTML = ""; const err = document.createElement("div"); err.className = "err"; err.textContent = friendlyError(e); err.style.whiteSpace = "pre-wrap";
     bubble.appendChild(err);
     if (GPU_ERR.test(msg)) { engine = null; loadedId = ""; refreshChip(); showBanner(); }
-    setBusy(false); return;
+    setBusy(false);
+    if (onlineCfg()) offerOnline(box, text, history, "Model na telefonu nije uspio odgovoriti.");
+    return;
   }
   bubble.innerHTML = markdown(answer);
-  addActions(box, answer);
+  addActions(box, answer, onlineCfg() ? () => offerOnline(box, text, history, "") : null);
   if (note) { const n = document.createElement("span"); n.textContent = note; box.querySelector(".meta").appendChild(n); }
   if (!chat.messages.length) chat.title = titleFrom(text);
   chat.messages.push({ role: "user", text }, { role: "assistant", text: answer });
@@ -565,7 +689,7 @@ async function send() {
   $("#title").textContent = chat.title;
   setBusy(false);
 }
-function stop() { try { engine && engine.interruptGenerate(); } catch { /* ništa */ } }
+function stop() { try { engine && engine.interruptGenerate(); } catch { /* ništa */ } try { onlineAbort && onlineAbort.abort(); } catch { /* ništa */ } }
 $("#send").onclick = () => busy ? stop() : send();
 $("#input").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover:hover)").matches) { e.preventDefault(); send(); } };
 const grow = () => { const i = $("#input"); i.style.height = "auto"; i.style.height = Math.min(i.scrollHeight, 140) + "px"; };
