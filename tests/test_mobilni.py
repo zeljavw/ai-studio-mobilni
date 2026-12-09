@@ -169,14 +169,31 @@ with sync_playwright() as p:
     check("nakon greške grafike model se sam ponovno pokrene", page.evaluate("()=>window.__loads") == loads + 1, page.evaluate("()=>window.__loads"))
     check("nakon oporavka stiže odgovor", "Zagreb" in page.inner_text("#messages .msg.bot .bubble") and page.locator("#messages .err").count() == 0, page.inner_text("#messages .msg.bot .bubble"))
     check("nakon oporavka model je i dalje učitan", page.evaluate("()=>document.querySelector('#modelChip').classList.contains('on')"))
+    page.evaluate("()=>{const c=new BroadcastChannel('ai-studio-gpu');c.postMessage({kind:'lost',text:'unknown: out of memory'});c.close()}")
+    time.sleep(0.3)
     page.click("#newChat"); page.evaluate("()=>{window.__abort=2}")
     ask(page, "test dvostruke greške")
     err = page.inner_text("#messages .err") if page.locator("#messages .err").count() else ""
     check("kod ponovljene greške poruka daje savjet i tehnički podatak", "Štedi memoriju" in err and "mapAsync" in err, err)
+    check("poruka sadrži razlog koji je javila grafika", "out of memory" in err, err)
     check("nakon ponovljene greške model se označava neučitanim", not page.evaluate("()=>document.querySelector('#modelChip').classList.contains('on')"))
     page.click("#newChat"); page.evaluate("()=>{window.__reply='Opet radi.'}")
     ask(page, "ponovno")
     check("sljedeće pitanje samo ponovno učita model i radi", "Opet radi" in page.inner_text("#messages .msg.bot .bubble"), page.inner_text("#messages"))
+
+    # kompatibilni način (bez f16): nudi se samo ako telefon ima f16, i mijenja popis modela
+    page.click('.tab[data-view=settings]')
+    check("kompatibilni način je vidljiv kad telefon ima f16", page.is_visible("#compat"))
+    page.check("#compat"); page.wait_for_function("()=>!document.querySelector('#modelSel').textContent.includes('xyz')")
+    time.sleep(0.5)
+    opts2 = page.eval_on_selector_all("#modelSel option", "o=>o.map(x=>x.value)")
+    check("kompatibilni način prebacuje na q4f32 modele", opts2 and all("q4f32" in o for o in opts2), opts2)
+    page.uncheck("#compat"); time.sleep(0.5)
+    opts3 = page.eval_on_selector_all("#modelSel option", "o=>o.map(x=>x.value)")
+    check("isključivanje vraća f16 modele", opts3 and all("q4f16" in o for o in opts3), opts3)
+    page.click("#loadModel")
+    page.wait_for_function("()=>document.querySelector('#modelChip').classList.contains('on')", timeout=8000)
+    page.click('.tab[data-view=chat]')
 
     # petlja
     page.click("#newChat"); page.evaluate("()=>{window.__reply='Evo odgovora. ' + 'ponavljam ponavljam ponavljam. '.repeat(40)}")

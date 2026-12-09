@@ -31,6 +31,7 @@ Korisnik piše hrvatski; odgovaraj jednostavnim hrvatskim. Povezano: računalna 
 ## Pronađeno na pravom telefonu (prvi pokušaj korisnika)
 - APK se instalira i otvara, model gemma-2-2b se učita (zelena točka), ali prvi odgovor pada s: `AbortError: Failed to execute 'mapAsync' on 'GPUBuffer': Buffer was unmapped before mapping was resolved.`
 - Uzrok nije utvrđen (sumnja: grafički procesor/radnja prekinuta ili nedostatak GPU memorije). Dodano: samooporavak (nova radnja + ponovno učitavanje iz predmemorije, upit se ponavlja jednom), razumljiva poruka s tehničkim podatkom, podaci o grafici u Postavkama (Grafika, najveći međuspremnik). Test: `generateSafe` u `tests/test_mobilni.py`.
+- Drugi pokušaj istog telefona: nakon pada slijedi `ModelNotLoadedError` (model nestao iz GPU memorije dok je chip bio zelen). Dodano: ModelNotLoaded/DeviceLost tretiraju se kao GPU greška (oporavak), `llm-worker.js` hvata `device.lost` i `uncapturederror` i šalje razlog kanalom `BroadcastChannel("ai-studio-gpu")` (prikazuje se kao "Grafika javlja: ..."), te "Kompatibilni način" u Postavkama (prisilno q4f32 varijante umjesto q4f16; drugi oblik modela, posebno preuzimanje).
 - Ako se greška ponavlja: pitati korisnika za model telefona, točan tekst greške i "Grafika" iz Postavki; isprobati "Štedi memoriju" (-1k varijanta, manji kontekst) i manje modele (Qwen3 1.7B, Llama 3.2 1B).
 
 ## Nije provjereno

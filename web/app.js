@@ -82,7 +82,7 @@ async function checkGpu() {
     let info = {};
     try { info = adapter.info || (adapter.requestAdapterInfo ? await adapter.requestAdapterInfo() : {}) || {}; } catch { /* nije bitno */ }
     const name = [info.vendor, info.architecture, info.device || info.description].filter(Boolean).join(" ");
-    return gpu = { ok: true, f16: adapter.features.has("shader-f16"), reason: "", limit: adapter.limits?.maxBufferSize || 0, storage: adapter.limits?.maxStorageBufferBindingSize || 0, name };
+    return gpu = { ok: true, f16: adapter.features.has("shader-f16") && !store.get("compat", false), hasF16: adapter.features.has("shader-f16"), reason: "", limit: adapter.limits?.maxBufferSize || 0, storage: adapter.limits?.maxStorageBufferBindingSize || 0, name };
   } catch (e) { return gpu = { ok: false, f16: false, reason: "WebGPU nije dostupan: " + (e.message || e) }; }
 }
 async function getWebllm() {
@@ -120,6 +120,8 @@ async function fillModels() {
   const preferred = list.find(e => e.key === saved.key) || list.find(e => /^gemma-2-2b-it/.test(e.key)) || list[0];
   if (preferred) sel.value = preferred.key;
   $("#saveMem").checked = !!saved.save;
+  $("#compat").checked = !!store.get("compat", false);
+  $("#compat").hidden = $("#compat").parentElement.hidden = !gpu.hasF16;
   showModelInfo();
 }
 function showModelInfo() {
@@ -130,6 +132,12 @@ function showModelInfo() {
   if (/^Qwen/.test(m.model_id)) text += " Napomena: Qwen je slabiji u hrvatskom od Gemme.";
   $("#modelInfo").textContent = text;
 }
+$("#compat").onchange = async () => {
+  if (busy || loading) { $("#compat").checked = !$("#compat").checked; toast("Pričekajte da završi rad modela."); return; }
+  store.set("compat", $("#compat").checked);
+  await unloadModel(); await fillModels(); showModelInfo(); refreshChip(); showBanner(); refreshSettings();
+  toast($("#compat").checked ? "Kompatibilni način uključen. Preuzmite model u ovom obliku." : "Kompatibilni način isključen.", true);
+};
 $("#modelSel").onchange = $("#saveMem").onchange = () => { showModelInfo(); store.set("model", { key: $("#modelSel").value, save: $("#saveMem").checked }); refreshSettings(); };
 
 function setChip(kind, text) {
@@ -144,7 +152,8 @@ function setProgress(fraction, text) {
 function hideProgress() { for (const bar of ["#modelBar", "#bannerBar"]) $(bar).hidden = true; $("#modelProgress").textContent = ""; }
 
 async function cached(m) { try { return !!m && await (await getWebllm()).hasModelInCache(m.model_id); } catch { return false; } }
-let worker = null, loadedModel = null;
+let worker = null, loadedModel = null, lastGpu = "";
+try { new BroadcastChannel("ai-studio-gpu").onmessage = e => { lastGpu = e.data.kind + ": " + e.data.text; }; } catch { /* nije bitno */ }
 /** Stvara novu radnju i učitava model (težine dolaze iz memorije preglednika). Stara radnja se gasi da se oslobodi grafički procesor. */
 async function createEngine(m, onProgress) {
   const lib = await getWebllm();
@@ -273,7 +282,7 @@ async function generate(messages, onText, modelId) {
 }
 
 // Greške kad grafički procesor prekine rad usred odgovora (npr. "mapAsync ... unmapped"): model se ponovno pokrene i upit ponovi jednom.
-const GPU_ERR = /mapAsync|unmapped|AbortError|GPUDevice|device (?:was )?lost|destroyed|context lost/i;
+const GPU_ERR = /mapAsync|unmapped|AbortError|GPUDevice|device (?:was )?lost|destroyed|context lost|ModelNotLoaded|DeviceLost/i;
 const errText = e => String(e && (e.name ? e.name + ": " : "") + (e && e.message || e));
 async function generateSafe(messages, onText, onStatus) {
   try { return await generate(messages, onText, loadedId); }
@@ -288,7 +297,7 @@ async function generateSafe(messages, onText, onStatus) {
 }
 const friendlyError = e => {
   const t = errText(e);
-  if (GPU_ERR.test(t)) return "Grafički procesor telefona prekida rad čim model počne odgovarati. Pokušajte: Postavke, uključite „Štedi memoriju“, pa „Preuzmi i učitaj“; zatvorite druge aplikacije; ili odaberite manji model.\n\nTehnički podatak: " + t.slice(0, 200) + (gpu.name ? "\nGrafika: " + gpu.name : "");
+  if (GPU_ERR.test(t)) return "Grafički procesor telefona prekida rad čim model počne odgovarati. Pokušajte redom: (1) Postavke, uključite „Kompatibilni način“ (ako postoji) i preuzmite model; (2) uključite „Štedi memoriju“; (3) odaberite manji model; zatvorite druge aplikacije.\n\nTehnički podatak: " + t.slice(0, 200) + (lastGpu ? "\nGrafika javlja: " + lastGpu : "") + (gpu.name ? "\nGrafika: " + gpu.name : "");
   if (/memory|OOM|alloc/i.test(t)) return "Telefonu je ponestalo memorije. Učitajte manji model u Postavkama.\n\nTehnički podatak: " + t.slice(0, 200);
   return t;
 };
