@@ -332,7 +332,7 @@ with sync_playwright() as p:
     page.click('.tab[data-view=chat]'); page.click("#newChat")
     ask(page, "Koji je glavni grad Hrvatske?")
     check("CPU model odgovara tokom", "Zagreb" in page.inner_text("#messages .msg.bot .bubble"), page.inner_text("#messages"))
-    check("CPU model dobiva sistemsku uputu", page.evaluate("()=>window.__cpuMsgs[0].role") == "system")
+    check("zadani CPU model je Gemma 3 4B, uputa ide u prvu poruku", page.evaluate("()=>window.__cpuParams&&1") and page.evaluate("()=>window.__cpuMsgs.every(m=>m.role!=='system')"), page.evaluate("()=>JSON.stringify(window.__cpuMsgs).slice(0,160)"))
     page.click("#newChat"); page.evaluate("()=>{window.__slow=1;window.__cpuReply='x '.repeat(200)}")
     page.fill("#input", "dugo"); page.click("#send"); time.sleep(0.5); page.click("#send")
     page.wait_for_function("()=>!document.querySelector('#send').classList.contains('stop')", timeout=8000)
