@@ -1,7 +1,7 @@
-import "./gpu-diag.js?v=5";
-import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=5";
+import "./gpu-diag.js?v=6";
+import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=6";
 
-const APP_VERSION = "5";
+const APP_VERSION = "6";
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const store = {
   get(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
@@ -176,7 +176,7 @@ async function createEngine(m, onProgress) {
     // bez radnika: model radi u glavnoj niti (sučelje je tijekom odgovora malo manje glatko, ali neki telefoni tako ne padaju)
     engine = await lib.CreateMLCEngine(m.model_id, { initProgressCallback: onProgress });
   } else {
-    worker = new Worker(new URL("./llm-worker.js?v=5", import.meta.url), { type: "module" });
+    worker = new Worker(new URL("./llm-worker.js?v=6", import.meta.url), { type: "module" });
     engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: onProgress });
   }
   loadedId = m.model_id; loadedModel = m;
@@ -262,40 +262,71 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
   }
   out[g.x] = f32(acc);
 }`;
+const LONG = `@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  var a = f32(g.x % 13u) * 0.01; var b = 1.0001;
+  for (var k = 0u; k < 6000u; k++) { a = a * b + 0.0001; b = b * 0.99999 + 0.00001; }
+  out[g.x] = a;
+}`;
 async function gpuSelfTest(write) {
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) throw new Error("nema grafičkog adaptera");
-  const groups = 1024, n = groups * 256;
-  for (const t of ["f32", "f16"]) {
-    if (t === "f16" && !adapter.features.has("shader-f16")) { write("f16: telefon to ne podržava (u redu)"); continue; }
+  // svaki pokus traži novi adapter (stari se "potroši" prvim uređajem)
+  const run = async (name, features, body) => {
     const t0 = performance.now();
     let device;
     try {
-      device = await adapter.requestDevice(t === "f16" ? { requiredFeatures: ["shader-f16"] } : {});
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) throw new Error("nema grafičkog adaptera");
+      if (features.some(f => !adapter.features.has(f))) { write(name + ": telefon to ne podržava (u redu)"); return; }
+      device = await adapter.requestDevice(features.length ? { requiredFeatures: features } : {});
       let lost = "";
       device.lost.then(i => { lost = (i.reason || "") + ": " + (i.message || ""); });
-      const buf = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-      const rd = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-      const pipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: WGSL(t) }), entryPoint: "main" } });
-      const bind = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buf } }] });
-      const enc = device.createCommandEncoder();
-      for (let i = 0; i < 20; i++) { const pass = enc.beginComputePass(); pass.setPipeline(pipe); pass.setBindGroup(0, bind); pass.dispatchWorkgroups(groups); pass.end(); }
-      enc.copyBufferToBuffer(buf, 0, rd, 0, n * 4);
-      device.queue.submit([enc.finish()]);
-      await rd.mapAsync(GPUMapMode.READ);
-      const got = new Float32Array(rd.getMappedRange().slice(0));
-      rd.unmap();
-      let bad = 0;
-      for (let i = 0; i < n; i += 97) {
-        const nb = Math.floor(i / 256) * 256 + ((i % 256) + 1) % 256;
-        let exp = 0; for (let k = 0; k < 64; k++) exp += ((nb + k) % 7) * 0.5;
-        if (Math.abs(got[i] - exp) > 0.01) bad++;
-      }
+      const res = await body(device);
       await new Promise(r => setTimeout(r, 200));
-      write(lost ? t + ": GREŠKA, grafika se ugasila (" + lost.slice(0, 160) + ")" : bad ? t + ": GREŠKA, krivi rezultati (" + bad + ")" : t + ": u redu (" + Math.round(performance.now() - t0) + " ms)");
-    } catch (e) { write(t + ": GREŠKA, " + String(e && e.message || e).slice(0, 200)); }
+      write(lost ? name + ": GREŠKA, grafika se ugasila (" + lost.slice(0, 160) + ")" : res ? name + ": GREŠKA, " + res : name + ": u redu (" + Math.round(performance.now() - t0) + " ms)");
+    } catch (e) { write(name + ": GREŠKA, " + String(e && e.message || e).slice(0, 200)); }
     try { device && device.destroy(); } catch { /* ništa */ }
-  }
+  };
+  const groups = 1024, n = groups * 256;
+  const shared = t => async device => {
+    const buf = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const rd = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const pipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: WGSL(t) }), entryPoint: "main" } });
+    const bind = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buf } }] });
+    const enc = device.createCommandEncoder();
+    for (let i = 0; i < 20; i++) { const pass = enc.beginComputePass(); pass.setPipeline(pipe); pass.setBindGroup(0, bind); pass.dispatchWorkgroups(groups); pass.end(); }
+    enc.copyBufferToBuffer(buf, 0, rd, 0, n * 4);
+    device.queue.submit([enc.finish()]);
+    await rd.mapAsync(GPUMapMode.READ);
+    const got = new Float32Array(rd.getMappedRange().slice(0)); rd.unmap();
+    let bad = 0;
+    for (let i = 0; i < n; i += 97) {
+      const nb = Math.floor(i / 256) * 256 + ((i % 256) + 1) % 256;
+      let exp = 0; for (let k = 0; k < 64; k++) exp += ((nb + k) % 7) * 0.5;
+      if (Math.abs(got[i] - exp) > 0.01) bad++;
+    }
+    return bad ? "krivi rezultati (" + bad + ")" : "";
+  };
+  await run("f32", [], shared("f32"));
+  await run("f16", ["shader-f16"], shared("f16"));
+  await run("memorija 1,5 GB", [], async device => {
+    const lim = device.limits.maxBufferSize;
+    const parts = []; for (let i = 0; i < 3; i++) parts.push(device.createBuffer({ size: Math.min(512 * 1048576, lim), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }));
+    const enc = device.createCommandEncoder(); parts.forEach(b => enc.clearBuffer(b)); device.queue.submit([enc.finish()]);
+    await device.queue.onSubmittedWorkDone(); parts.forEach(b => b.destroy()); return "";
+  });
+  await run("dugo računanje", [], async device => {
+    const m = 4096 * 256;
+    const buf = device.createBuffer({ size: m * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const rd = device.createBuffer({ size: 4096, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const pipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: LONG }), entryPoint: "main" } });
+    const bind = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buf } }] });
+    const enc = device.createCommandEncoder();
+    for (let i = 0; i < 6; i++) { const pass = enc.beginComputePass(); pass.setPipeline(pipe); pass.setBindGroup(0, bind); pass.dispatchWorkgroups(4096); pass.end(); }
+    enc.copyBufferToBuffer(buf, 0, rd, 0, 4096);
+    device.queue.submit([enc.finish()]);
+    await rd.mapAsync(GPUMapMode.READ); rd.unmap(); return "";
+  });
 }
 $("#gpuTest").onclick = async () => {
   if (busy || loading) { toast("Pričekajte da model završi."); return; }
