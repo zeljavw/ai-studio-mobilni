@@ -23,6 +23,7 @@ const KEY = id => "stub-cached:" + id;
 export async function hasModelInCache(id) { return localStorage.getItem(KEY(id)) === "1"; }
 export async function deleteModelAllInfoInCache(id) { localStorage.removeItem(KEY(id)); }
 export class WebWorkerMLCEngineHandler { onmessage() {} }
+export async function CreateMLCEngine(id, opts) { window.__mainLoads = (window.__mainLoads || 0) + 1; return CreateWebWorkerMLCEngine(null, id, opts); }
 export async function CreateWebWorkerMLCEngine(worker, id, opts) {
   if (window.__failLoad) throw new Error("Out of memory: alloc failed");
   window.__loads = (window.__loads || 0) + 1;
@@ -168,6 +169,7 @@ with sync_playwright() as p:
     ask(page, "test oporavka")
     check("nakon greške grafike model se sam ponovno pokrene", page.evaluate("()=>window.__loads") == loads + 1, page.evaluate("()=>window.__loads"))
     check("nakon oporavka stiže odgovor", "Zagreb" in page.inner_text("#messages .msg.bot .bubble") and page.locator("#messages .err").count() == 0, page.inner_text("#messages .msg.bot .bubble"))
+    check("oporavak prebacuje model u glavnu nit i pamti to", page.evaluate("()=>window.__mainLoads") == 1 and page.evaluate("()=>JSON.parse(localStorage.getItem('mainthread'))") is True, page.evaluate("()=>window.__mainLoads"))
     check("nakon oporavka model je i dalje učitan", page.evaluate("()=>document.querySelector('#modelChip').classList.contains('on')"))
     page.evaluate("()=>{const c=new BroadcastChannel('ai-studio-gpu');c.postMessage({kind:'lost',text:'unknown: out of memory'});c.close()}")
     time.sleep(0.3)

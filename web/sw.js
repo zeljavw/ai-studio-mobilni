@@ -1,10 +1,10 @@
 // Sprema ljusku aplikacije (stranice, stilove, skripte) da se otvara i bez interneta.
 // Težine modela sprema sama biblioteka (WebLLM) u preglednik, ne ovdje.
-const VERSION = "ai-studio-mobilni-3";
-const SHELL = ["./", "index.html", "style.css", "themes.css", "app.js", "lib.js", "llm-worker.js", "web-llm.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png"];
+const VERSION = "ai-studio-mobilni-4";
+const SHELL = ["./", "index.html", "style.css", "themes.css", "app.js", "lib.js", "llm-worker.js", "gpu-diag.js", "web-llm.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png"];
 
 self.addEventListener("install", e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith("ai-studio-mobilni-") && k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
@@ -17,7 +17,7 @@ self.addEventListener("fetch", e => {
     const hit = await cache.match(req, { ignoreSearch: true });
     // prvo mreža (da nove verzije stignu), a bez mreže spremljena kopija
     try {
-      const fresh = await fetch(req);
+      const fresh = await fetch(req, { cache: "no-cache" });
       if (fresh.ok) cache.put(req, fresh.clone());
       return fresh;
     } catch {

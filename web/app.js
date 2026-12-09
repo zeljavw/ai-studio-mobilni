@@ -1,5 +1,7 @@
+import "./gpu-diag.js";
 import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js";
 
+const APP_VERSION = "4";
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const store = {
   get(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
@@ -121,6 +123,7 @@ async function fillModels() {
   if (preferred) sel.value = preferred.key;
   $("#saveMem").checked = !!saved.save;
   $("#compat").checked = !!store.get("compat", false);
+  $("#mainThread").checked = !!store.get("mainthread", false);
   $("#compat").hidden = $("#compat").parentElement.hidden = !gpu.hasF16;
   showModelInfo();
 }
@@ -132,6 +135,12 @@ function showModelInfo() {
   if (/^Qwen/.test(m.model_id)) text += " Napomena: Qwen je slabiji u hrvatskom od Gemme.";
   $("#modelInfo").textContent = text;
 }
+$("#mainThread").onchange = async () => {
+  if (busy || loading) { $("#mainThread").checked = !$("#mainThread").checked; toast("Pričekajte da završi rad modela."); return; }
+  store.set("mainthread", $("#mainThread").checked);
+  await unloadModel(); showBanner(); refreshSettings();
+  toast("Način rada promijenjen. Učitajte model ponovno.", true);
+};
 $("#compat").onchange = async () => {
   if (busy || loading) { $("#compat").checked = !$("#compat").checked; toast("Pričekajte da završi rad modela."); return; }
   store.set("compat", $("#compat").checked);
@@ -160,8 +169,13 @@ async function createEngine(m, onProgress) {
   if (engine) { try { await engine.unload(); } catch { /* ništa */ } }
   if (worker) { try { worker.terminate(); } catch { /* ništa */ } }
   engine = null; loadedId = ""; worker = null;
-  worker = new Worker(new URL("./llm-worker.js", import.meta.url), { type: "module" });
-  engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: onProgress });
+  if (store.get("mainthread", false)) {
+    // bez radnika: model radi u glavnoj niti (sučelje je tijekom odgovora malo manje glatko, ali neki telefoni tako ne padaju)
+    engine = await lib.CreateMLCEngine(m.model_id, { initProgressCallback: onProgress });
+  } else {
+    worker = new Worker(new URL("./llm-worker.js", import.meta.url), { type: "module" });
+    engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: onProgress });
+  }
   loadedId = m.model_id; loadedModel = m;
 }
 async function loadModel() {
@@ -210,7 +224,7 @@ async function refreshSettings() {
   $("#modelStatus").textContent = !gpu.ok ? gpu.reason : engine ? "Učitan: " + label(loadedId) + ". Sve se računa na telefonu." : isCached ? "Model je već preuzet i radi bez interneta." : "Model još nije preuzet.";
   let info = `WebGPU: ${gpu.ok ? "da" + (gpu.f16 ? " (f16)" : " (bez f16)") : "ne"}\n${gpu.name ? "Grafika: " + gpu.name + "\n" : ""}${gpu.limit ? "Najveći međuspremnik: " + gb(gpu.limit / 1048576) + "\n" : ""}Memorija uređaja: ${navigator.deviceMemory ? "oko " + navigator.deviceMemory + " GB" : "nepoznato"}\n`;
   try { const e = await navigator.storage.estimate(); info += `Prostor preglednika: ${gb(e.usage / 1048576)} od ${gb(e.quota / 1048576)}\n`; } catch { /* ništa */ }
-  info += `Instalirano kao aplikacija: ${matchMedia("(display-mode: standalone)").matches ? "da" : "ne"}\nNa mreži: ${navigator.onLine ? "da" : "ne"}`;
+  info += `Verzija aplikacije: ${APP_VERSION}\nNačin rada modela: ${store.get("mainthread", false) ? "glavna nit" : "radnik"}\nInstalirano kao aplikacija: ${matchMedia("(display-mode: standalone)").matches ? "da" : "ne"}\nNa mreži: ${navigator.onLine ? "da" : "ne"}`;
   $("#deviceInfo").textContent = info;
 }
 $("#loadModel").onclick = loadModel; $("#unloadModel").onclick = unloadModel; $("#deleteModel").onclick = deleteModel;
@@ -288,16 +302,20 @@ async function generateSafe(messages, onText, onStatus) {
   try { return await generate(messages, onText, loadedId); }
   catch (e) {
     if (!GPU_ERR.test(errText(e)) || !loadedModel) throw e;
-    onStatus("Grafički procesor je prekinuo rad. Ponovno pokrećem model…");
+    // drugi pokušaj: model se ponovno pokrene, ali u drugom načinu (radnik <-> glavna nit); ako ni to ne uspije, vraća se stari način
+    const before = store.get("mainthread", false);
+    store.set("mainthread", !before); $("#mainThread").checked = !before;
+    onStatus("Grafički procesor je prekinuo rad. Ponovno pokrećem model " + (before ? "u radniku" : "u glavnoj niti") + "…");
     try { await createEngine(loadedModel, r => onStatus("Ponovno učitavam model… " + Math.round((r.progress || 0) * 100) + " %")); }
-    catch (e2) { engine = null; loadedId = ""; refreshChip(); showBanner(); throw e2; }
+    catch (e2) { store.set("mainthread", before); $("#mainThread").checked = before; engine = null; loadedId = ""; refreshChip(); showBanner(); throw e2; }
     refreshChip(); onStatus("");
-    return await generate(messages, onText, loadedId);
+    try { return await generate(messages, onText, loadedId); }
+    catch (e3) { store.set("mainthread", before); $("#mainThread").checked = before; engine = null; loadedId = ""; refreshChip(); showBanner(); throw e3; }
   }
 }
 const friendlyError = e => {
   const t = errText(e);
-  if (GPU_ERR.test(t)) return "Grafički procesor telefona prekida rad čim model počne odgovarati. Pokušajte redom: (1) Postavke, uključite „Kompatibilni način“ (ako postoji) i preuzmite model; (2) uključite „Štedi memoriju“; (3) odaberite manji model; zatvorite druge aplikacije.\n\nTehnički podatak: " + t.slice(0, 200) + (lastGpu ? "\nGrafika javlja: " + lastGpu : "") + (gpu.name ? "\nGrafika: " + gpu.name : "");
+  if (GPU_ERR.test(t)) return "Grafički procesor telefona prekida rad čim model počne odgovarati. Pokušajte redom: (1) Postavke, uključite „Kompatibilni način“ (ako postoji) i preuzmite model; (2) uključite „Štedi memoriju“; (3) odaberite manji model; zatvorite druge aplikacije.\n\nTehnički podatak (v" + APP_VERSION + (store.get("mainthread", false) ? ", glavna nit" : ", radnik") + "): " + t.slice(0, 200) + (lastGpu ? "\nGrafika javlja: " + lastGpu : "") + (gpu.name ? "\nGrafika: " + gpu.name : "");
   if (/memory|OOM|alloc/i.test(t)) return "Telefonu je ponestalo memorije. Učitajte manji model u Postavkama.\n\nTehnički podatak: " + t.slice(0, 200);
   return t;
 };
