@@ -1,7 +1,7 @@
-import "./gpu-diag.js";
-import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js";
+import "./gpu-diag.js?v=5";
+import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=5";
 
-const APP_VERSION = "4";
+const APP_VERSION = "5";
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const store = {
   get(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
@@ -161,11 +161,14 @@ function setProgress(fraction, text) {
 function hideProgress() { for (const bar of ["#modelBar", "#bannerBar"]) $(bar).hidden = true; $("#modelProgress").textContent = ""; }
 
 async function cached(m) { try { return !!m && await (await getWebllm()).hasModelInCache(m.model_id); } catch { return false; } }
-let worker = null, loadedModel = null, lastGpu = "";
-try { new BroadcastChannel("ai-studio-gpu").onmessage = e => { lastGpu = e.data.kind + ": " + e.data.text; }; } catch { /* nije bitno */ }
+let worker = null, loadedModel = null;
+const gpuLog = [];   // što je grafika javila (prvi zapis je pravi uzrok, ostalo su posljedice)
+try { new BroadcastChannel("ai-studio-gpu").onmessage = e => { if (gpuLog.length < 6) gpuLog.push(e.data.kind + ": " + e.data.text); }; } catch { /* nije bitno */ }
+const deviceLost = () => gpuLog.some(x => /^lost/.test(x));
 /** Stvara novu radnju i učitava model (težine dolaze iz memorije preglednika). Stara radnja se gasi da se oslobodi grafički procesor. */
 async function createEngine(m, onProgress) {
   const lib = await getWebllm();
+  gpuLog.length = 0;
   if (engine) { try { await engine.unload(); } catch { /* ništa */ } }
   if (worker) { try { worker.terminate(); } catch { /* ništa */ } }
   engine = null; loadedId = ""; worker = null;
@@ -173,7 +176,7 @@ async function createEngine(m, onProgress) {
     // bez radnika: model radi u glavnoj niti (sučelje je tijekom odgovora malo manje glatko, ali neki telefoni tako ne padaju)
     engine = await lib.CreateMLCEngine(m.model_id, { initProgressCallback: onProgress });
   } else {
-    worker = new Worker(new URL("./llm-worker.js", import.meta.url), { type: "module" });
+    worker = new Worker(new URL("./llm-worker.js?v=5", import.meta.url), { type: "module" });
     engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: onProgress });
   }
   loadedId = m.model_id; loadedModel = m;
@@ -224,9 +227,84 @@ async function refreshSettings() {
   $("#modelStatus").textContent = !gpu.ok ? gpu.reason : engine ? "Učitan: " + label(loadedId) + ". Sve se računa na telefonu." : isCached ? "Model je već preuzet i radi bez interneta." : "Model još nije preuzet.";
   let info = `WebGPU: ${gpu.ok ? "da" + (gpu.f16 ? " (f16)" : " (bez f16)") : "ne"}\n${gpu.name ? "Grafika: " + gpu.name + "\n" : ""}${gpu.limit ? "Najveći međuspremnik: " + gb(gpu.limit / 1048576) + "\n" : ""}Memorija uređaja: ${navigator.deviceMemory ? "oko " + navigator.deviceMemory + " GB" : "nepoznato"}\n`;
   try { const e = await navigator.storage.estimate(); info += `Prostor preglednika: ${gb(e.usage / 1048576)} od ${gb(e.quota / 1048576)}\n`; } catch { /* ništa */ }
-  info += `Verzija aplikacije: ${APP_VERSION}\nNačin rada modela: ${store.get("mainthread", false) ? "glavna nit" : "radnik"}\nInstalirano kao aplikacija: ${matchMedia("(display-mode: standalone)").matches ? "da" : "ne"}\nNa mreži: ${navigator.onLine ? "da" : "ne"}`;
+  info += `Verzija aplikacije: ${APP_VERSION} (stranica ${new URLSearchParams(location.search).get("v") || "-"})\nNačin rada modela: ${store.get("mainthread", false) ? "glavna nit" : "radnik"}\nInstalirano kao aplikacija: ${matchMedia("(display-mode: standalone)").matches ? "da" : "ne"}\nNa mreži: ${navigator.onLine ? "da" : "ne"}`;
   $("#deviceInfo").textContent = info;
 }
+/* ---------------- osvježavanje i provjera grafike ---------------- */
+async function refreshApp() {
+  try { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); } catch { /* ništa */ }
+  try { for (const k of await caches.keys()) if (k.startsWith("ai-studio-mobilni-")) await caches.delete(k); } catch { /* ništa */ }
+  location.replace(location.pathname + "?v=" + Date.now());
+}
+$("#refreshApp").onclick = () => { toast("Osvježavam aplikaciju…", true); refreshApp(); };
+async function checkUpdate() {
+  try {
+    const r = await fetch("index.html?check=1", { cache: "no-store" });
+    const m = /name="app-version" content="([^"]+)"/.exec(await r.text());
+    if (!m || m[1] === APP_VERSION) return;
+    if (sessionStorage.getItem("updated-" + m[1])) return;   // jedan pokušaj po verziji, da nema petlje
+    sessionStorage.setItem("updated-" + m[1], "1");
+    if (busy || loading) toast("Dostupna je nova verzija. Postavke → „Osvježi aplikaciju“.");
+    else refreshApp();
+  } catch { /* bez mreže */ }
+}
+const WGSL = t => `${t === "f16" ? "enable f16;\n" : ""}
+@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+var<workgroup> tile: array<${t}, 256>;
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>) {
+  var acc: ${t} = ${t}(0.0);
+  for (var k = 0u; k < 64u; k++) {
+    tile[l.x] = ${t}(f32((g.x + k) % 7u));
+    workgroupBarrier();
+    acc += tile[(l.x + 1u) % 256u] * ${t}(0.5);
+    workgroupBarrier();
+  }
+  out[g.x] = f32(acc);
+}`;
+async function gpuSelfTest(write) {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error("nema grafičkog adaptera");
+  const groups = 1024, n = groups * 256;
+  for (const t of ["f32", "f16"]) {
+    if (t === "f16" && !adapter.features.has("shader-f16")) { write("f16: telefon to ne podržava (u redu)"); continue; }
+    const t0 = performance.now();
+    let device;
+    try {
+      device = await adapter.requestDevice(t === "f16" ? { requiredFeatures: ["shader-f16"] } : {});
+      let lost = "";
+      device.lost.then(i => { lost = (i.reason || "") + ": " + (i.message || ""); });
+      const buf = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      const rd = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const pipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: WGSL(t) }), entryPoint: "main" } });
+      const bind = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buf } }] });
+      const enc = device.createCommandEncoder();
+      for (let i = 0; i < 20; i++) { const pass = enc.beginComputePass(); pass.setPipeline(pipe); pass.setBindGroup(0, bind); pass.dispatchWorkgroups(groups); pass.end(); }
+      enc.copyBufferToBuffer(buf, 0, rd, 0, n * 4);
+      device.queue.submit([enc.finish()]);
+      await rd.mapAsync(GPUMapMode.READ);
+      const got = new Float32Array(rd.getMappedRange().slice(0));
+      rd.unmap();
+      let bad = 0;
+      for (let i = 0; i < n; i += 97) {
+        const nb = Math.floor(i / 256) * 256 + ((i % 256) + 1) % 256;
+        let exp = 0; for (let k = 0; k < 64; k++) exp += ((nb + k) % 7) * 0.5;
+        if (Math.abs(got[i] - exp) > 0.01) bad++;
+      }
+      await new Promise(r => setTimeout(r, 200));
+      write(lost ? t + ": GREŠKA, grafika se ugasila (" + lost.slice(0, 160) + ")" : bad ? t + ": GREŠKA, krivi rezultati (" + bad + ")" : t + ": u redu (" + Math.round(performance.now() - t0) + " ms)");
+    } catch (e) { write(t + ": GREŠKA, " + String(e && e.message || e).slice(0, 200)); }
+    try { device && device.destroy(); } catch { /* ništa */ }
+  }
+}
+$("#gpuTest").onclick = async () => {
+  if (busy || loading) { toast("Pričekajte da model završi."); return; }
+  const out = $("#gpuTestOut"); out.hidden = false; out.textContent = "Provjeravam grafiku…\n";
+  if (engine) { try { await engine.unload(); } catch { /* ništa */ } engine = null; loadedId = ""; refreshChip(); showBanner(); }
+  try { await gpuSelfTest(line => { out.textContent += line + "\n"; }); out.textContent += "Gotovo."; }
+  catch (e) { out.textContent += "GREŠKA: " + String(e && e.message || e); }
+  refreshSettings();
+};
 $("#loadModel").onclick = loadModel; $("#unloadModel").onclick = unloadModel; $("#deleteModel").onclick = deleteModel;
 
 /* traka u razgovoru: što korisnik treba napraviti da bi model radio */
@@ -302,6 +380,8 @@ async function generateSafe(messages, onText, onStatus) {
   try { return await generate(messages, onText, loadedId); }
   catch (e) {
     if (!GPU_ERR.test(errText(e)) || !loadedModel) throw e;
+    await new Promise(r => setTimeout(r, 400));   // da stigne javljanje o gubitku uređaja
+    if (deviceLost()) { engine = null; loadedId = ""; refreshChip(); showBanner(); throw e; }   // pad upravljačkog programa: ponavljanje ne pomaže
     // drugi pokušaj: model se ponovno pokrene, ali u drugom načinu (radnik <-> glavna nit); ako ni to ne uspije, vraća se stari način
     const before = store.get("mainthread", false);
     store.set("mainthread", !before); $("#mainThread").checked = !before;
@@ -315,7 +395,7 @@ async function generateSafe(messages, onText, onStatus) {
 }
 const friendlyError = e => {
   const t = errText(e);
-  if (GPU_ERR.test(t)) return "Grafički procesor telefona prekida rad čim model počne odgovarati. Pokušajte redom: (1) Postavke, uključite „Kompatibilni način“ (ako postoji) i preuzmite model; (2) uključite „Štedi memoriju“; (3) odaberite manji model; zatvorite druge aplikacije.\n\nTehnički podatak (v" + APP_VERSION + (store.get("mainthread", false) ? ", glavna nit" : ", radnik") + "): " + t.slice(0, 200) + (lastGpu ? "\nGrafika javlja: " + lastGpu : "") + (gpu.name ? "\nGrafika: " + gpu.name : "");
+  if (GPU_ERR.test(t)) return "Grafički procesor telefona prekida rad čim model počne odgovarati. Probajte: Postavke → „Provjera grafike“, zatim drugi model ili „Kompatibilni način“. Pošaljite mi ovaj tekst.\n\nTehnički podatak (v" + APP_VERSION + (store.get("mainthread", false) ? ", glavna nit" : ", radnik") + "): " + t.slice(0, 200) + (gpuLog.length ? "\nGrafika javlja: " + gpuLog.join(" | ").slice(0, 420) : "") + (gpu.name ? "\nGrafika: " + gpu.name : "");
   if (/memory|OOM|alloc/i.test(t)) return "Telefonu je ponestalo memorije. Učitajte manji model u Postavkama.\n\nTehnički podatak: " + t.slice(0, 200);
   return t;
 };
@@ -475,7 +555,13 @@ let installEvent = null;
 addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvent = e; $("#install").hidden = false; });
 $("#install").onclick = async () => { if (!installEvent) return; installEvent.prompt(); await installEvent.userChoice.catch(() => {}); installEvent = null; $("#install").hidden = true; };
 addEventListener("appinstalled", () => { $("#install").hidden = true; toast("Aplikacija je instalirana.", true); });
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { /* aplikacija radi i bez toga */ });
+if ("serviceWorker" in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register("sw.js").catch(() => { /* aplikacija radi i bez toga */ });
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController && !busy && !loading) location.reload(); });
+}
+setTimeout(checkUpdate, 1500);
+addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdate(); });
 
 (async function start() {
   await fillModels();

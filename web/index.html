@@ -10,8 +10,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="themes.css">
-<link rel="stylesheet" href="style.css">
+<meta name="app-version" content="5">
+<link rel="stylesheet" href="themes.css?v=5">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -120,7 +121,12 @@
       <div class="panel">
         <h2>Uređaj i aplikacija</h2>
         <pre class="info" id="deviceInfo">Provjeravam…</pre>
-        <div class="row"><button class="btn" id="install" type="button" hidden>Instaliraj aplikaciju</button></div>
+        <div class="row">
+          <button class="btn" id="gpuTest" type="button">Provjera grafike</button>
+          <button class="btn" id="refreshApp" type="button">Osvježi aplikaciju</button>
+          <button class="btn" id="install" type="button" hidden>Instaliraj aplikaciju</button>
+        </div>
+        <pre class="info" id="gpuTestOut" hidden></pre>
       </div>
 
       <div class="panel">
@@ -144,6 +150,6 @@
   <button class="tab" data-view="settings" type="button"><svg><use href="#i-gear"/></svg><span>Postavke</span></button>
 </nav>
 <div class="toast" id="toast" role="alert"></div>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=5"></script>
 </body>
 </html>
