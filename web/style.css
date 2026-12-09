@@ -121,3 +121,11 @@ textarea.field{resize:vertical;min-height:120px}
 .chipbtn{background:var(--card);border:1px solid var(--line);color:var(--text);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:600}
 .chipbtn[data-mode=auto]{border-color:var(--accent);color:var(--accent)}
 .modehint{font-size:12.5px;color:var(--muted)}
+.chipbtn.warn{border-color:var(--warn);color:var(--warn)}
+.uprov{margin:10px 0;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-field);background:var(--card2);display:grid;gap:4px}
+.uprov h3{font-size:15px;margin:0}
+.uline{font-size:13.5px;word-break:break-word}
+.ubar{height:8px;border-radius:99px;background:var(--line);overflow:hidden}
+.ubar i{display:block;height:100%;background:var(--accent)}
+.ubar.warn i{background:var(--warn)}.ubar.bad i{background:var(--bad)}
+.warnline{color:var(--warn)}

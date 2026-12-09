@@ -1,7 +1,7 @@
 import "./gpu-diag.js?v=11";
 import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=11";
 
-const APP_VERSION = "12";
+const APP_VERSION = "13";
 const CHROME = (/Chrome\/([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?", ANDROID = (/Android ([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?";
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const store = {
@@ -540,30 +540,93 @@ const PROVIDERS = {
 };
 const ONLINE_BUDGET = 24000;   // online modeli imaju velik kontekst, pa šaljemo više razgovora nego lokalnom
 let onlineAbort = null;
-const onlineCfg = () => { const c = store.get("online", null); return c && c.key && c.base && c.model ? c : null; };
-const provName = c => (PROVIDERS[c.prov] || PROVIDERS.custom).name;
-function fillOnlineForm() {
-  const c = store.get("online", null) || {};
-  $("#onProv").value = c.prov || "groq";
-  const preset = PROVIDERS[$("#onProv").value];
-  $("#onBase").value = c.base || preset.base; $("#onModel").value = c.model || preset.model; $("#onKey").value = "";
-  $("#onKey").placeholder = c.key ? "Ključ je spremljen (ostavite prazno da ga zadržite)" : "Zalijepite ključ ovdje";
-  $("#onBase").readOnly = $("#onProv").value !== "custom";
-  $("#onStatus").textContent = onlineCfg() ? "Online AI je postavljen: " + provName(c) + ". Šalje se samo kad vi potvrdite." : "Online AI nije postavljen.";
+/* više usluga: store "onlines" = { active, list: { groq: {prov, base, model, key, limit?}, gemini: {...}, ... } }; "onusage" = brojači po usluzi/danu/modelu */
+const ONL = "onlines";
+function onlState() {
+  let st = store.get(ONL, null);
+  if (!st) { const old = store.get("online", null); if (old && old.prov) { st = { active: old.prov, list: { [old.prov]: old } }; store.set(ONL, st); store.del("online"); } }
+  return st && st.list ? st : { active: "", list: {} };
 }
-$("#onProv").onchange = () => { const p = PROVIDERS[$("#onProv").value]; $("#onBase").value = p.base; $("#onModel").value = p.model; $("#onBase").readOnly = $("#onProv").value !== "custom"; };
+function onlSave(st) { if (Object.keys(st.list).length) store.set(ONL, st); else { store.del(ONL); store.del("onmode"); } }
+const profOk = c => !!(c && c.key && c.base && c.model);
+const onlineCfg = () => { const st = onlState(), c = st.list[st.active]; return profOk(c) ? c : null; };
+const onlineList = () => { const st = onlState(); return Object.keys(PROVIDERS).filter(k => profOk(st.list[k])); };
+const provName = c => (PROVIDERS[c.prov] || PROVIDERS.custom).name;
+const dayKey = (d = new Date()) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+const estTok = n => Math.ceil(n / 3.5);
+const todayReq = (prov, model) => (((store.get("onusage", {})[prov] || {})[dayKey()] || {})[model] || {}).r || 0;
+/** Bilježi jedan poziv usluzi (samo brojke na ovom telefonu; tekst pitanja se ne sprema). */
+function trackUse(cfg, o) {
+  const u = store.get("onusage", {}), pv = (u[cfg.prov] = u[cfg.prov] || {}), d = (pv[dayKey()] = pv[dayKey()] || {});
+  const m = (d[cfg.model] = d[cfg.model] || { r: 0, i: 0, o: 0, f: 0, e: 0 });
+  m.r++; m.i += o.i || 0; m.o += o.o || 0; if (o.fail) m.f++; if (o.status === 429) m.e++;
+  const cut = dayKey(new Date(Date.now() - 40 * 864e5));
+  for (const sv of Object.values(u)) for (const k of Object.keys(sv)) if (k < cut) delete sv[k];
+  store.set("onusage", u);
+  try { renderUsage(); applyMode(); } catch { /* ništa */ }
+}
+const mk = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const fmtN = n => Number(n || 0).toLocaleString("hr-HR");
+function renderUsage() {
+  const body = $("#usageBody"); if (!body) return;
+  const st = onlState(), u = store.get("onusage", {});
+  const provs = Object.keys(PROVIDERS).filter(k => st.list[k] || u[k]);
+  body.replaceChildren();
+  if (!provs.length) { body.appendChild(mk("p", "Još nema podataka. Brojači se pojave nakon prvog online pitanja.", "hint")); return; }
+  const today = dayKey(), week = Array.from({ length: 7 }, (_, i) => dayKey(new Date(Date.now() - i * 864e5)));
+  for (const k of provs) {
+    const box = mk("div", null, "uprov"), c = st.list[k];
+    box.appendChild(mk("h3", PROVIDERS[k].name + (st.active === k ? " (aktivna)" : "") + (c ? "" : " (ključ obrisan)")));
+    const td = (u[k] || {})[today] || {}, models = Object.keys(td);
+    if (!models.length) box.appendChild(mk("div", "Danas: još ništa.", "hint"));
+    for (const md of models) {
+      const m = td[md];
+      box.appendChild(mk("div", md + ": " + fmtN(m.r) + " zahtjeva, oko " + fmtN(m.i) + " ulaznih i " + fmtN(m.o) + " izlaznih tokena" + (m.f ? ", grešaka " + m.f + (m.e ? " (429: " + m.e + ")" : "") : ""), "uline"));
+    }
+    if (c && c.limit) {
+      const n = todayReq(k, c.model), pct = Math.min(100, Math.round(n / c.limit * 100));
+      box.appendChild(mk("div", "Danas " + fmtN(n) + " od " + fmtN(c.limit) + " zahtjeva za model " + c.model + " (" + pct + " %)", "uline"));
+      const bar = mk("div", null, "ubar" + (pct >= 100 ? " bad" : pct >= 90 ? " warn" : "")); const i = document.createElement("i"); i.style.width = pct + "%"; bar.appendChild(i); box.appendChild(bar);
+    }
+    let r = 0, ti = 0, to = 0; for (const dk of week) for (const m of Object.values((u[k] || {})[dk] || {})) { r += m.r; ti += m.i; to += m.o; }
+    box.appendChild(mk("div", "Zadnjih 7 dana: " + fmtN(r) + " zahtjeva, oko " + fmtN(ti + to) + " tokena.", "hint"));
+    body.appendChild(box);
+  }
+}
+$("#usageReset").onclick = () => { if (!confirm("Obrisati sve brojače potrošnje na ovom telefonu?")) return; store.del("onusage"); renderUsage(); applyMode(); toast("Brojači su obrisani.", true); };
+function fillProfileFields() {
+  const prov = $("#onProv").value, c = onlState().list[prov], preset = PROVIDERS[prov];
+  $("#onBase").value = (c && c.base) || preset.base; $("#onModel").value = (c && c.model) || preset.model; $("#onKey").value = "";
+  $("#onLimit").value = (c && c.limit) || "";
+  $("#onKey").placeholder = c && c.key ? "Ključ je spremljen (ostavite prazno da ga zadržite)" : "Zalijepite ključ ovdje";
+  $("#onBase").readOnly = prov !== "custom";
+}
+function fillOnlineForm(keepProv) {
+  const st = onlState();
+  if (!keepProv && st.active) $("#onProv").value = st.active;
+  for (const o of $("#onProv").options) { o.dataset.label = o.dataset.label || o.textContent; const c = st.list[o.value]; o.textContent = o.dataset.label + (profOk(c) ? (o.value === st.active ? " – aktivna" : " – ključ spremljen") : ""); }
+  fillProfileFields();
+  const cfg = onlineCfg();
+  $("#onStatus").textContent = cfg ? "Online AI je postavljen: " + provName(cfg) + " (aktivna usluga, model " + cfg.model + "). Po zadanom se šalje samo kad vi potvrdite; način i uslugu birate iznad polja za poruku u Razgovoru." : "Online AI nije postavljen.";
+}
+$("#onProv").onchange = () => { fillProfileFields(); };
 $("#onSave").onclick = () => {
-  const old = store.get("online", null) || {};
+  const prov = $("#onProv").value, st = onlState(), old = st.list[prov] || {};
   const base = $("#onBase").value.trim().replace(/\/+$/, ""), model = $("#onModel").value.trim(), key = $("#onKey").value.trim() || old.key || "";
   if (!/^https:\/\//.test(base)) { toast("Adresa usluge mora početi s https://"); return; }
   if (!model) { toast("Upišite naziv modela."); return; }
   if (!key) { toast("Zalijepite ključ koji ste dobili od usluge."); return; }
-  store.set("online", { prov: $("#onProv").value, base, model, key });
-  fillOnlineForm(); applyMode(); toast("Online AI je spremljen.", true);
+  const limit = Math.max(0, parseInt($("#onLimit").value, 10) || 0);
+  st.list[prov] = { prov, base, model, key, ...(limit ? { limit } : {}) }; st.active = prov; onlSave(st);
+  fillOnlineForm(true); applyMode(); renderUsage(); toast("Spremljeno. Aktivna usluga: " + PROVIDERS[prov].name + ".", true);
 };
-$("#onClear").onclick = () => { store.del("online"); store.del("onmode"); fillOnlineForm(); applyMode(); toast("Ključ je obrisan s ovog telefona.", true); };
+$("#onClear").onclick = () => {
+  const prov = $("#onProv").value, st = onlState(); delete st.list[prov];
+  if (st.active === prov) st.active = Object.keys(PROVIDERS).find(k => profOk(st.list[k])) || "";
+  onlSave(st); fillOnlineForm(true); applyMode(); renderUsage(); toast("Ključ za " + PROVIDERS[prov].name + " je obrisan s ovog telefona.", true);
+};
 $("#onModelsBtn").onclick = async () => {
-  const c = store.get("online", null);
+  const c = onlState().list[$("#onProv").value];
   if (!c || !c.key) { toast("Prvo spremite ključ."); return; }
   $("#onStatus").textContent = "Dohvaćam popis modela (šalje se samo ključ)…";
   try {
@@ -575,7 +638,7 @@ $("#onModelsBtn").onclick = async () => {
   } catch (e) { $("#onStatus").textContent = "Popis modela nije dohvaćen: " + (e.message || e); }
 };
 async function onlineChat(cfg, messages, onText, signal) {
-  let res;
+  let res; const inChars = messages.reduce((a, m) => a + String(m.content || "").length, 0);
   try {
     res = await fetch(cfg.base + "/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + cfg.key }, body: JSON.stringify({ model: cfg.model, messages, stream: true, temperature: 0.3, max_tokens: 1500 }), signal });
   } catch (e) {
@@ -584,26 +647,35 @@ async function onlineChat(cfg, messages, onText, signal) {
   }
   if (!res.ok) {
     let t = ""; try { t = (await res.text()).slice(0, 200); } catch { /* ništa */ }
+    trackUse(cfg, { fail: true, status: res.status });
     throw new Error(res.status === 401 || res.status === 403 ? "Usluga nije prihvatila ključ (" + res.status + "). Provjerite ključ u Postavkama." :
-      res.status === 429 ? "Usluga javlja ograničenje zahtjeva ili potrošnje (429). Pokušajte kasnije." :
+      res.status === 429 ? "Usluga javlja ograničenje zahtjeva ili potrošnje (429). Pokušajte kasnije" + (onlineList().length > 1 ? " ili prebacite uslugu gumbom iznad polja za poruku." : ".") :
       res.status === 404 ? "Usluga ne poznaje model ili adresu (404). Provjerite model u Postavkama (gumb za popis modela)." : "Greška usluge " + res.status + ": " + t);
   }
   const reader = res.body.getReader(), dec = new TextDecoder();
-  let buf = "", text = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    let i;
-    while ((i = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-      if (!line.startsWith("data:")) continue;
-      const data = line.slice(5).trim();
-      if (data === "[DONE]") return text;
-      try { const piece = JSON.parse(data).choices?.[0]?.delta?.content || ""; if (piece) { text += piece; onText(cleanMath(text)); } } catch { /* nepotpun redak */ }
+  let buf = "", text = "", usage = null;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (data === "[DONE]") return text;
+        try {
+          const o = JSON.parse(data), piece = o.choices?.[0]?.delta?.content || "", us = o.usage || o.x_groq?.usage;
+          if (us && (us.prompt_tokens || us.completion_tokens)) usage = us;
+          if (piece) { text += piece; onText(cleanMath(text)); }
+        } catch { /* nepotpun redak */ }
+      }
     }
+    return text;
+  } finally {
+    trackUse(cfg, { i: usage ? usage.prompt_tokens || 0 : estTok(inChars), o: usage ? usage.completion_tokens || 0 : estTok(text.length) });
   }
-  return text;
 }
 /** Kartica "Poslati ovo online AI-ju?": pokazuje što bi se poslalo i ne šalje ništa dok korisnik ne pritisne "Da". */
 function offerOnline(box, text, history, reason, fresh) {
@@ -618,6 +690,8 @@ function offerOnline(box, text, history, reason, fresh) {
     '<div class="row"><button class="btn primary" type="button" data-a="yes">Da, pošalji</button><button class="btn" type="button" data-a="no">Ne</button></div>';
   if (reason) card.querySelector(".hint").textContent = reason;
   card.querySelector(".svc").textContent = provName(cfg) + ", model " + cfg.model;
+  const used = todayReq(cfg.prov, cfg.model);
+  if (cfg.limit && used >= cfg.limit * 0.9) { const w = document.createElement("div"); w.className = "hint warnline"; w.textContent = "Pozor: danas ste već poslali " + used + " od " + cfg.limit + " zahtjeva za ovaj model."; card.querySelector(".q").before(w); }
   card.querySelector(".q").textContent = preview;
   card.querySelector('[data-a="no"]').onclick = () => { card.remove(); if (!$("#input").value) $("#input").value = text; toast("Ništa nije poslano."); grow(); };
   card.querySelector('[data-a="yes"]').onclick = () => { card.remove(); runOnline(text, history, fresh); };
@@ -659,9 +733,20 @@ function applyMode() {
   const on = !!onlineCfg(), m = getMode();
   $("#modeBar").hidden = !on;
   $("#modeBtn").textContent = MODE_TEXT[m]; $("#modeBtn").dataset.mode = m; $("#modeHint").textContent = MODE_HINT[m];
+  const cfg = onlineCfg();
+  if (cfg) {
+    const n = todayReq(cfg.prov, cfg.model);
+    $("#svcBtn").textContent = provName(cfg) + " · danas " + n + (cfg.limit ? "/" + cfg.limit : "");
+    $("#svcBtn").classList.toggle("warn", !!(cfg.limit && n >= cfg.limit * 0.9));
+  }
 }
+$("#svcBtn").onclick = () => {
+  const list = onlineList(); if (list.length < 2) { show("settings"); return; }
+  const st = onlState(); st.active = list[(list.indexOf(st.active) + 1) % list.length]; onlSave(st);
+  fillOnlineForm(true); applyMode(); toast("Aktivna usluga: " + PROVIDERS[st.active].name, true);
+};
 $("#modeBtn").onclick = () => { const m = getMode(); store.set("onmode", MODES[(MODES.indexOf(m) + 1) % MODES.length]); applyMode(); };
-applyMode();
+applyMode(); renderUsage();
 
 async function send() {
   const text = $("#input").value.trim();

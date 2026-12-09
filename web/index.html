@@ -10,9 +10,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
-<meta name="app-version" content="12">
-<link rel="stylesheet" href="themes.css?v=12">
-<link rel="stylesheet" href="style.css?v=12">
+<meta name="app-version" content="13">
+<link rel="stylesheet" href="themes.css?v=13">
+<link rel="stylesheet" href="style.css?v=13">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
@@ -58,6 +58,7 @@
     <div class="composer-wrap">
       <div class="modebar" id="modeBar" hidden>
         <button class="chipbtn" id="modeBtn" type="button" aria-label="Tko odgovara"></button>
+        <button class="chipbtn" id="svcBtn" type="button" aria-label="Aktivna online usluga"></button>
         <span class="modehint" id="modeHint"></span>
       </div>
       <div class="composer">
@@ -130,6 +131,8 @@
         <label class="lab" for="onModel">Model</label>
         <input class="field" id="onModel" list="onModels" autocapitalize="off" autocomplete="off" spellcheck="false">
         <datalist id="onModels"></datalist>
+        <label class="lab" for="onLimit">Dnevni limit zahtjeva za ovaj model (nije obavezno)</label>
+        <input class="field" id="onLimit" type="number" inputmode="numeric" min="0" placeholder="broj s stranice usluge, za traku potrošnje">
         <label class="lab" for="onKey">Ključ (API key)</label>
         <input class="field" id="onKey" type="password" autocapitalize="off" autocomplete="off" spellcheck="false">
         <div class="row">
@@ -138,6 +141,13 @@
           <button class="btn" id="onClear" type="button">Obriši ključ</button>
         </div>
         <p class="hint" id="onStatus"></p>
+      </div>
+
+      <div class="panel" id="usagePanel">
+        <h2>Potrošnja online AI</h2>
+        <p class="hint">Broji samo ono što je poslano s ovog telefona (zahtjeve i približan broj tokena po usluzi i modelu). Ne vidi potrošnju s drugih uređaja ni stranica, pa stvarno stanje kvote gledajte na stranici usluge (Google: aistudio.google.com/rate-limit). Dan se računa po datumu na telefonu; Google dnevnu kvotu nulira u ponoć po pacifičkom vremenu. Tekst pitanja se ne sprema.</p>
+        <div id="usageBody"></div>
+        <div class="row"><button class="btn" id="usageReset" type="button">Obriši brojače</button></div>
       </div>
 
       <div class="panel">
@@ -184,6 +194,6 @@
   <button class="tab" data-view="settings" type="button"><svg><use href="#i-gear"/></svg><span>Postavke</span></button>
 </nav>
 <div class="toast" id="toast" role="alert"></div>
-<script type="module" src="app.js?v=12"></script>
+<script type="module" src="app.js?v=13"></script>
 </body>
 </html>
