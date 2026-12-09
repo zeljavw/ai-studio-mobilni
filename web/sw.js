@@ -1,6 +1,6 @@
 // Sprema ljusku aplikacije (stranice, stilove, skripte) da se otvara i bez interneta.
 // Težine modela sprema sama biblioteka (WebLLM) u preglednik, ne ovdje.
-const VERSION = "ai-studio-mobilni-8";
+const VERSION = "ai-studio-mobilni-9";
 const SHELL = ["./", "index.html", "style.css", "themes.css", "app.js", "lib.js", "llm-worker.js", "gpu-diag.js", "web-llm.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png"];
 
 self.addEventListener("install", e => {

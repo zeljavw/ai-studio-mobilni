@@ -1,7 +1,7 @@
-import "./gpu-diag.js?v=8";
-import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=8";
+import "./gpu-diag.js?v=9";
+import { SYSTEM_PROMPT, TOOLS, cleanMath, repeatedTail, withoutThinking, buildMessages, titleFrom, markdown, esc } from "./lib.js?v=9";
 
-const APP_VERSION = "8";
+const APP_VERSION = "9";
 const CHROME = (/Chrome\/([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?", ANDROID = (/Android ([\d.]+)/.exec(navigator.userAgent) || [])[1] || "?";
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const store = {
@@ -76,7 +76,7 @@ let webllm = null, engine = null, loadedId = "", gpu = { ok: false, f16: false, 
 const FAMILIES = [/^gemma-2-2b-it/, /^Qwen3\.5-(2B|4B)/, /^Qwen3-(1\.7B|4B)/, /^Llama-3\.2-(1B|3B)-Instruct/, /^Phi-4-mini/, /^SmolLM3/, /^Qwen2\.5-(1\.5B|3B)-Instruct/];
 const THINKERS = /^(Qwen3|MiniCPM5)/;
 const CPU_MODELS = [
-  { id: "cpu-llama-1b", label: "Llama 3.2 1B (procesor)", mb: 808, url: "https://huggingface.co/lmstudio-community/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf", note: "Najmanji i najbrži; hrvatski je osrednji." },
+  { id: "cpu-llama-1b", label: "Llama 3.2 1B (procesor)", mb: 808, url: "https://huggingface.co/lmstudio-community/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf", note: "Najmanji i najbrži, ali na hrvatskom često piše gluposti." },
   { id: "cpu-qwen-1.5b", label: "Qwen2.5 1.5B (procesor)", mb: 1120, url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf", note: "Srednje brz; hrvatski je slabiji od Gemme." },
   { id: "cpu-gemma-2b", label: "Gemma 2 2B (procesor)", mb: 1710, url: "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf", note: "Najbolji hrvatski, ali najsporiji.", noSystem: true },
 ];
@@ -121,7 +121,7 @@ function cpuEngine(wllama, m) {
         const i = rest.findIndex(x => x.role === "user");
         messages = rest.map((x, k) => k === i ? { ...x, content: sys.content + "\n\n" + x.content } : x);
       }
-      const it = await wllama.createChatCompletion({ messages, stream: true, temperature: body.temperature, max_tokens: body.max_tokens, abortSignal: abort.signal });
+      const it = await wllama.createChatCompletion({ messages, stream: true, temperature: Math.max(body.temperature || 0, 0.4), top_k: 40, top_p: 0.9, penalty_repeat: 1.15, penalty_last_n: 128, max_tokens: body.max_tokens, abortSignal: abort.signal });   // mali modeli bez ovoga upadaju u petlje
       return (async function* () {
         try { for await (const chunk of it) yield chunk; }
         catch (e) { if (!abort.signal.aborted) throw e; }
@@ -256,7 +256,7 @@ async function createEngine(m, onProgress) {
     // bez radnika: model radi u glavnoj niti (sučelje je tijekom odgovora malo manje glatko, ali neki telefoni tako ne padaju)
     engine = await lib.CreateMLCEngine(m.model_id, { initProgressCallback: onProgress });
   } else {
-    worker = new Worker(new URL("./llm-worker.js?v=8", import.meta.url), { type: "module" });
+    worker = new Worker(new URL("./llm-worker.js?v=9", import.meta.url), { type: "module" });
     engine = await lib.CreateWebWorkerMLCEngine(worker, m.model_id, { initProgressCallback: onProgress });
   }
   loadedId = m.model_id; loadedModel = m;
