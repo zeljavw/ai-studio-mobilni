@@ -20,14 +20,19 @@ export function trimHistory(messages) {
   while (out.length && out[0].role !== "user") out.shift();
   return out;
 }
+export const isImageModel = id => /image|banana/i.test(id);
 const docText = f => `Sadržaj dokumenta „${f.name}“:\n${f.text}`;
 
-export function geminiBody(messages, system, search) {
-  const contents = trimHistory(messages).map(m => ({
+export function geminiBody(messages, system, search, images) {
+  const history = trimHistory(messages);
+  // Zadnju napravljenu sliku šaljemo uz novu poruku (kao korisnikov privitak), da je model može doraditi.
+  const last = history.at(-1), before = history.at(-2);
+  if (images && last && before?.images?.length) history[history.length - 1] = { ...last, files: [...before.images.map(i => ({ mime: i.mime, data: i.data })), ...(last.files || [])] };
+  const contents = history.map(m => ({
     role: m.role === "user" ? "user" : "model",
     parts: [
       ...(m.files || []).map(f => f.data ? { inlineData: { mimeType: f.mime, data: f.data } } : { text: docText(f) }),
-      ...(m.text ? [{ text: m.text }] : []),
+      ...(m.text ? [{ text: m.text }] : m.images?.length ? [{ text: "(napravljena slika)" }] : []),
     ],
   }));
   return { systemInstruction: { parts: [{ text: system }] }, contents, ...(search ? { tools: [{ google_search: {} }] } : {}) };
@@ -46,11 +51,12 @@ export function openaiMessages(messages, system) {
 
 export class ApiError extends Error { constructor(message, status) { super(message); this.status = status; } }
 
-async function fail(res) {
-  let t = ""; try { t = (await res.text()).slice(0, 2000); } catch { /* ništa */ }
+async function fail(res, model = "") {
+  let t = ""; try { t = await res.text(); } catch { /* ništa */ }
   let detail = t; try { let j = JSON.parse(t); if (Array.isArray(j)) j = j[0]; detail = j?.error?.message || j?.message || t; } catch { /* nije JSON */ }
-  detail = String(detail).replace(/\s+/g, " ").slice(0, 260);
+  detail = String(detail).split("For more information")[0].replace(/\s+/g, " ").trim().slice(0, 260);
   const s = res.status;
+  if (s === 429 && isImageModel(model)) return new ApiError("Model za slike nije dostupan s vašim ključem (429). Modeli za slike nemaju besplatnu kvotu: za njih treba uključiti naplatu u Google AI Studiju. Besplatno slike možete raditi u aplikaciji Gemini. Za običan razgovor dodirnite naziv modela na vrhu i odaberite „Automatski“.", s);
   const head = s === 401 || s === 403 ? "Usluga nije prihvatila ključ" : s === 404 ? "Usluga ne poznaje model ili adresu" : s === 429 ? "Dosegnuto je ograničenje zahtjeva ili potrošnje" : s === 413 ? "Privitak je prevelik" : "Usluga javlja grešku";
   return new ApiError(`${head} (${s}).${detail ? " " + detail : ""}`, s);
 }
@@ -82,16 +88,18 @@ async function* sse(res) {
 
 /** Vraća {text, sources:[{title,url}], suggestions: HTML Googleovih prijedloga pretrage, note}. onText dobiva sav dosadašnji tekst. */
 export async function ask({ service, model, messages, system, search, signal, onText }) {
-  const out = { text: "", sources: [], suggestions: "", note: "" };
+  const out = { text: "", images: [], sources: [], suggestions: "", note: "" };
   if (service.type === "gemini") {
-    const res = await call(`${GEMINI}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, { method: "POST", signal, headers: { "Content-Type": "application/json", "x-goog-api-key": service.key }, body: JSON.stringify(geminiBody(messages, system, search)) });
-    if (!res.ok) throw await fail(res);
+    const res = await call(`${GEMINI}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, { method: "POST", signal, headers: { "Content-Type": "application/json", "x-goog-api-key": service.key }, body: JSON.stringify(geminiBody(messages, system, search && !isImageModel(model), isImageModel(model))) });
+    if (!res.ok) throw await fail(res, model);
     let reason = "";
     for await (const o of sse(res)) {
       if (o.error) throw new ApiError(o.error.message || "Greška usluge.", o.error.code);
       if (o.promptFeedback?.blockReason) reason = o.promptFeedback.blockReason;
       const c = o.candidates?.[0]; if (!c) continue;
-      const piece = (c.content?.parts || []).filter(p => !p.thought).map(p => p.text || "").join("");
+      const parts = (c.content?.parts || []).filter(p => !p.thought);
+      for (const p of parts) if (p.inlineData?.mimeType?.startsWith("image/")) out.images.push({ mime: p.inlineData.mimeType, data: p.inlineData.data });
+      const piece = parts.map(p => p.text || "").join("");
       if (piece) { out.text += piece; onText(out.text); }
       if (c.finishReason && c.finishReason !== "STOP") reason = c.finishReason;
       const g = c.groundingMetadata;
@@ -100,7 +108,7 @@ export async function ask({ service, model, messages, system, search, signal, on
         if (g.searchEntryPoint?.renderedContent) out.suggestions = g.searchEntryPoint.renderedContent;
       }
     }
-    if (!out.text) throw new ApiError("Usluga nije dala odgovor" + (reason ? ` (razlog: ${reason}).` : "."));
+    if (!out.text && !out.images.length) throw new ApiError("Usluga nije dala odgovor" + (reason ? ` (razlog: ${reason}).` : "."));
     if (reason === "MAX_TOKENS") out.note = "Odgovor je prekinut jer je dosegnuta najveća duljina.";
   } else {
     const res = await call(`${service.base}/chat/completions`, { method: "POST", signal, headers: { "Content-Type": "application/json", Authorization: "Bearer " + service.key }, body: JSON.stringify({ model, messages: openaiMessages(messages, system), stream: true }) });

@@ -1,7 +1,7 @@
 import { markdown, cleanMath, titleFrom, SYSTEM_PROMPT } from "../lib.js";
 import { ask, listModels, pickLatestFlash, MAX_INLINE } from "./api.js";
 
-const APP_VERSION = "2";
+const APP_VERSION = "3";
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const icon = name => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), u = document.createElementNS("http://www.w3.org/2000/svg", "use"); u.setAttribute("href", "#i-" + name); s.appendChild(u); return s; };
@@ -99,6 +99,13 @@ function messageNode(m, index) {
     return box;
   }
   const body = el("div", "body"); body.innerHTML = markdown(cleanMath(m.text)); box.appendChild(body);
+  for (const [n, image] of (m.images || []).entries()) {
+    const figure = el("figure", "made"), img = el("img"), link = el("a", null, "Spremi sliku");
+    img.src = link.href = `data:${image.mime};base64,${image.data}`; img.alt = "Napravljena slika";
+    img.onload = () => { if (index === chat.messages.length - 1) toEnd(); };
+    link.download = `ai-studio-${Date.now()}-${n + 1}.${image.mime.split("/")[1].replace("jpeg", "jpg")}`;
+    figure.append(img, link); box.appendChild(figure);
+  }
   if (m.note) box.appendChild(el("p", "note", m.note));
   if (m.error) box.appendChild(el("div", "err", m.error));
   if (m.sources?.length) {
@@ -138,7 +145,7 @@ async function answer() {
   try {
     reply.model = await resolveModel(s);
     const system = SYSTEM_PROMPT + " Današnji datum: " + new Date().toLocaleDateString("hr-HR") + (cfg.extra ? "\n" + cfg.extra : "");
-    const out = await ask({ service: s, model: reply.model, messages: target.messages.filter(m => m.text || m.files?.length), system, search: s.type === "gemini" && cfg.search, signal: abort.signal,
+    const out = await ask({ service: s, model: reply.model, messages: target.messages.filter(m => m.text || m.files?.length || m.images?.length), system, search: s.type === "gemini" && cfg.search, signal: abort.signal,
       onText: t => { reply.text = t; const follow = atEnd(); body.innerHTML = markdown(cleanMath(t)); if (follow) toEnd(); } });
     Object.assign(reply, out);
   } catch (e) {

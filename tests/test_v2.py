@@ -1,6 +1,6 @@
 """Pokretanje: python3 tests/test_v2.py  (playwright, pillow, chromium, npm za pdf.js)
 Test aplikacije V2 s lažnim uslugama (Gemini i OpenAI-kompatibilna); ništa ne ide na internet."""
-import functools, glob, http.server, json, os, shutil, socketserver, subprocess, sys, tarfile, tempfile, threading, time
+import base64, functools, glob, http.server, json, os, shutil, socketserver, subprocess, sys, tarfile, tempfile, threading, time
 from playwright.sync_api import sync_playwright
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -23,7 +23,7 @@ srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), functools.partial(Quiet,
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 URL = f"http://127.0.0.1:{srv.server_address[1]}/v2/index.html"
 
-fails, reqs, state = [], [], {"code": None}
+fails, reqs, state = [], [], {"code": None, "quota": True}
 def check(name, ok, info=""):
     print(("OK   " if ok else "PAD  ") + name + ("" if ok else f"  -> {info}"))
     if not ok: fails.append(name)
@@ -40,7 +40,12 @@ def api(route):
         return route.fulfill(headers=cors, content_type="application/json", body=json.dumps({"models": [{"name": "models/gemini-3.8-flash"}, {"name": "models/gemini-3.10-flash"}, {"name": "models/gemini-3.10-flash-lite"}]}))
     if r.url.endswith("/models"):
         return route.fulfill(headers=cors, content_type="application/json", body=json.dumps({"data": [{"id": "model-a"}, {"id": "model-b"}]}))
-    if "streamGenerateContent" in r.url:
+    if "streamGenerateContent" in r.url and "banana" in r.url:
+        if state["quota"]:
+            return route.fulfill(status=429, headers=cors, content_type="application/json", body=json.dumps({"error": {"code": 429, "message": "You exceeded your current quota. For more information on this error, head to: https://x.test", "details": ["x" * 4000]}}, indent=2))
+        px = base64.b64encode(PNG).decode()
+        chunks = [{"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "image/png", "data": px}}]}, "finishReason": "STOP"}]}]
+    elif "streamGenerateContent" in r.url:
         chunks = [{"candidates": [{"content": {"parts": [{"text": "skriveno", "thought": True}, {"text": ANSWER[:30]}]}}]}, {"candidates": [{"content": {"parts": [{"text": ANSWER[30:]}]}, "finishReason": "STOP",
                   **({"groundingMetadata": {"groundingChunks": [{"web": {"uri": "https://example.test/a", "title": "example.test"}}, {"web": {"uri": "javascript:alert(1)", "title": "loše"}}], "searchEntryPoint": {"renderedContent": "<b>Zagreb stanovnici</b>"}}} if body.get("tools") else {})}]}]
     else:
@@ -148,6 +153,26 @@ with sync_playwright() as p:
     page.go_back(); settle(); page.screenshot(path=f"{SHOTS}/7_tamna.png")
     errors = [e for e in errors if "context is sandboxed" not in e]   # Playwright blokada SW-a u izoliranom okviru
     check("nema pogrešaka u konzoli", not errors, errors); ctx.close()
+
+    # model za slike
+    ctx, page, errors = new_page()
+    page.click("#setupBtn"); settle(); page.fill("#gKey", "g-tajni"); page.click("#saveBtn"); settle()
+    page.click("#searchBtn")
+    page.click("#modelBtn"); settle(); page.fill("#modelFind", "gemini-nano-banana-3"); page.click("#modelList .row[data-id='gemini-nano-banana-3']"); settle()
+    say(page, "Napravi sliku jezera")
+    e = page.inner_text(".err")
+    check("kvota za slike: razumljiva poruka bez sirovog JSON-a", "nemaju besplatnu kvotu" in e and "{" not in e and "exceeded" not in e, e)
+    state["quota"] = False
+    say(page, "Probaj ponovno")
+    check("napravljena slika se prikazuje i može spremiti", page.locator(".made img").count() == 1 and page.locator(".made a[download]").count() == 1)
+    say(page, "Neka bude noć")
+    body = last()[1]
+    check("zadnja slika ide uz novu poruku na doradu", "inlineData" in body["contents"][-1]["parts"][0] and all("inlineData" not in x for c in body["contents"] if c["role"] == "model" for x in c["parts"]))
+    check("model za slike ne dobiva pretragu", "tools" not in body)
+    page.screenshot(path=f"{SHOTS}/9_slika.png")
+    page.reload(); page.wait_for_selector("#input"); settle()
+    page.click("#menuBtn"); settle(); page.click("#chats .chat .row"); settle()
+    check("slika preživi ponovno otvaranje", page.locator(".made img").count() == 2); ctx.close()
 
     # uvoz ključeva iz prve verzije
     old = {"active": "gemini", "list": {"gemini": {"prov": "gemini", "key": "stari-g", "base": "x", "model": "auto"}}}

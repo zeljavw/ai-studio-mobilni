@@ -61,3 +61,4 @@ Korisnikov zahtjev: moderna zasebna aplikacija, samo vanjski API ključevi (bez 
 - `android/appv2/`: paket `hr.aistudio.v2`, naziv "AI Studio" (korisnikov zahtjev; V1 ima isti naziv, razlikuju se ikonom), neonska prilagodljiva ikona (`tools/gen_icons.py --v2`); APK `AI_Studio_2.apk` u istom izdanju `apk-najnoviji`.
 - Kod svake izmjene stranice povećaj zajedno: `APP_VERSION` (app.js), `meta app-version` i `?v=` (index.html), `VERSION` (sw.js).
 - Test: `python3 tests/test_v2.py` (lažne usluge). NEPROVJERENO: stvarni pozivi s pravim ključem, mikrofon i čitanje naglas na telefonu.
+- v3: modeli za slike (naziv sadrži image/banana) – slika iz odgovora (`inlineData`) se prikazuje, sprema u razgovor i može preuzeti; zadnja slika ide uz sljedeću poruku na doradu. Nalaz s telefona: `gemini-nano-banana-3` vraća 429 jer modeli za slike nemaju besplatnu kvotu na API-ju (treba naplata). Popravljeno i skraćivanje odgovora o grešci prije JSON.parse (ispisivao se sirovi JSON).
