@@ -58,6 +58,6 @@ Korisnikov zahtjev: moderna zasebna aplikacija, samo vanjski API ključevi (bez 
 - `web/v2/` (stranica …/ai-studio-mobilni/v2/): `app.js` sučelje, `api.js` pozivi (Gemini izvorni `streamGenerateContent`, druga usluga `/chat/completions`), `sw.js`, `style.css`. Koristi `../lib.js` (markdown, cleanMath, SYSTEM_PROMPT).
 - Usluge: Google Gemini (model "auto" = najnoviji flash) i jedna OpenAI-kompatibilna (Groq, OpenRouter, OpenAI…). Ključevi u localStorage `v2`; pri prvom pokretanju preuzimaju se iz V1 (`onlines`). Razgovori s privicima u IndexedDB `ai-studio-v2`.
 - Privitci: slike (smanjene na 1600 px), PDF (Gemini izravno; ostali dobivaju tekst preko pdf.js, koji izgradnja stavlja u `web/v2/vendor/`), tekstualne datoteke. Pretraga interneta samo Gemini (`google_search`). Glas: Web Speech API (hr-HR).
-- `android/appv2/`: paket `hr.aistudio.v2`, naziv "AI Studio 2"; APK `AI_Studio_2.apk` u istom izdanju `apk-najnoviji`.
+- `android/appv2/`: paket `hr.aistudio.v2`, naziv "AI Studio" (korisnikov zahtjev; V1 ima isti naziv, razlikuju se ikonom), neonska prilagodljiva ikona (`tools/gen_icons.py --v2`); APK `AI_Studio_2.apk` u istom izdanju `apk-najnoviji`.
 - Kod svake izmjene stranice povećaj zajedno: `APP_VERSION` (app.js), `meta app-version` i `?v=` (index.html), `VERSION` (sw.js).
 - Test: `python3 tests/test_v2.py` (lažne usluge). NEPROVJERENO: stvarni pozivi s pravim ključem, mikrofon i čitanje naglas na telefonu.

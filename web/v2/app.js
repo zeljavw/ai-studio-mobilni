@@ -1,7 +1,7 @@
 import { markdown, cleanMath, titleFrom, SYSTEM_PROMPT } from "../lib.js";
 import { ask, listModels, pickLatestFlash, MAX_INLINE } from "./api.js";
 
-const APP_VERSION = "1";
+const APP_VERSION = "2";
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const icon = name => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), u = document.createElementNS("http://www.w3.org/2000/svg", "use"); u.setAttribute("href", "#i-" + name); s.appendChild(u); return s; };
@@ -316,7 +316,7 @@ function openSettings() {
   $("#gKey").placeholder = cfg.gemini.key ? "Spremljen (ostavite prazno)" : "Zalijepite ključ";
   $("#oKey").placeholder = cfg.other.key ? "Spremljen (ostavite prazno)" : "Zalijepite ključ";
   $("#oName").value = cfg.other.name; $("#oBase").value = cfg.other.base; $("#extra").value = cfg.extra;
-  $("#version").textContent = "AI Studio 2, verzija " + APP_VERSION;
+  $("#version").textContent = "AI Studio, verzija " + APP_VERSION;
   show("#settings");
 }
 $("#settingsBtn").onclick = openSettings; $("#setupBtn").onclick = openSettings;
