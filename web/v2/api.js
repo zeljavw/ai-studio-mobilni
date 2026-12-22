@@ -58,6 +58,7 @@ async function fail(res, model = "") {
   const s = res.status;
   if (s === 429 && isImageModel(model)) return new ApiError("Model za slike nije dostupan s vašim ključem (429). Modeli za slike nemaju besplatnu kvotu: za njih treba uključiti naplatu u Google AI Studiju. Besplatno slike možete raditi u aplikaciji Gemini. Za običan razgovor dodirnite naziv modela na vrhu i odaberite „Automatski“.", s);
   const head = s === 401 || s === 403 ? "Usluga nije prihvatila ključ" : s === 404 ? "Usluga ne poznaje model ili adresu" : s === 429 ? "Dosegnuto je ograničenje zahtjeva ili potrošnje" : s === 413 ? "Privitak je prevelik" : "Usluga javlja grešku";
+  if (s === 503) return new ApiError("Model je trenutačno preopterećen (503). To obično brzo prođe: pokušajte ponovno za minutu ili odaberite drugi model.", s);
   return new ApiError(`${head} (${s}).${detail ? " " + detail : ""}`, s);
 }
 async function call(url, init) {
@@ -121,6 +122,30 @@ export async function ask({ service, model, messages, system, search, signal, on
     if (!out.text) throw new ApiError("Usluga nije dala odgovor.");
   }
   return out;
+}
+
+const pause = (ms, signal) => new Promise((ok, no) => {
+  const stop = () => { clearTimeout(timer); no(new DOMException("Zaustavljeno", "AbortError")); };
+  const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); ok(); }, ms);
+  if (signal?.aborted) stop(); else signal?.addEventListener("abort", stop, { once: true });
+});
+/** Kao ask, ali kod preopterećene usluge (5xx) pokuša isti model još jednom, pa zamjenske modele iz fallbacks(). Vraća i model koji je odgovorio. */
+export async function askSteady(options, fallbacks, onRetry) {
+  const queue = [options.model, options.model];
+  let busy;
+  for (let i = 0; i < queue.length; i++) {
+    if (i) { onRetry(queue[i]); await pause(1500, options.signal); }
+    let started = false;
+    try { return { ...(await ask({ ...options, model: queue[i], onText: t => { started = true; options.onText(t); } })), model: queue[i] }; }
+    catch (e) {
+      const overloaded = [500, 502, 503, 504].includes(e.status);
+      // zamjenski model bez kvote ili ukinut ne smije sakriti pravi razlog
+      if (started || !(overloaded || (i > 1 && [404, 429].includes(e.status)))) throw e;
+      if (overloaded) busy = e;
+    }
+    if (i === 1) queue.push(...await fallbacks().catch(() => []));
+  }
+  throw busy;
 }
 
 export async function listModels(service) {

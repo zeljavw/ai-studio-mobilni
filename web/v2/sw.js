@@ -1,5 +1,5 @@
 // Ljuska aplikacije V2: prvo mreža, a bez mreže spremljena kopija. Povećaj VERSION pri svakoj izmjeni.
-const VERSION = "ai-studio-v2-3";
+const VERSION = "ai-studio-v2-4";
 const SHELL = ["./", "index.html", "style.css", "app.js", "api.js", "../lib.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "vendor/pdf.min.mjs", "vendor/pdf.worker.min.mjs"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));

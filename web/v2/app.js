@@ -1,7 +1,7 @@
 import { markdown, cleanMath, titleFrom, SYSTEM_PROMPT } from "../lib.js";
-import { ask, listModels, pickLatestFlash, MAX_INLINE } from "./api.js";
+import { askSteady, listModels, pickLatestFlash, MAX_INLINE } from "./api.js";
 
-const APP_VERSION = "3";
+const APP_VERSION = "4";
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const icon = name => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), u = document.createElementNS("http://www.w3.org/2000/svg", "use"); u.setAttribute("href", "#i-" + name); s.appendChild(u); return s; };
@@ -50,6 +50,11 @@ async function resolveModel(s) {
   if (s.model !== "auto") return s.model;
   try { return pickLatestFlash(await models("gemini")) || "gemini-flash-latest"; }
   catch (e) { if ([400, 401, 403].includes(e.status)) throw e; return "gemini-flash-latest"; }
+}
+
+// samo kod automatskog odabira: najviše dva druga Flash modela
+async function otherFlash(current) {
+  return (await models("gemini")).filter(i => i !== current && /^gemini-[\d.]+-flash(-lite)?$/i.test(i)).sort((a, b) => b.localeCompare(a, "en", { numeric: true })).slice(0, 2);
 }
 
 function refreshUi() {
@@ -145,9 +150,13 @@ async function answer() {
   try {
     reply.model = await resolveModel(s);
     const system = SYSTEM_PROMPT + " Današnji datum: " + new Date().toLocaleDateString("hr-HR") + (cfg.extra ? "\n" + cfg.extra : "");
-    const out = await ask({ service: s, model: reply.model, messages: target.messages.filter(m => m.text || m.files?.length || m.images?.length), system, search: s.type === "gemini" && cfg.search, signal: abort.signal,
-      onText: t => { reply.text = t; const follow = atEnd(); body.innerHTML = markdown(cleanMath(t)); if (follow) toEnd(); } });
+    const first = reply.model;
+    const out = await askSteady({ service: s, model: first, messages: target.messages.filter(m => m.text || m.files?.length || m.images?.length), system, search: s.type === "gemini" && cfg.search, signal: abort.signal,
+      onText: t => { reply.text = t; const follow = atEnd(); body.innerHTML = markdown(cleanMath(t)); if (follow) toEnd(); } },
+      async () => s.type === "gemini" && s.model === "auto" ? otherFlash(first) : [],
+      () => { body.replaceChildren(el("span", "dots"), el("span", "note", " Model je zauzet, pokušavam ponovno…")); });
     Object.assign(reply, out);
+    if (out.model !== first) reply.note = [`Model ${first} bio je preopterećen, pa je odgovorio ${out.model}.`, out.note].filter(Boolean).join(" ");
   } catch (e) {
     if (e.name === "AbortError") reply.note = "Zaustavljeno.";
     else reply.error = e.message || String(e);

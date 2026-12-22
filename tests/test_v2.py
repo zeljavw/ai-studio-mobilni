@@ -23,7 +23,7 @@ srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), functools.partial(Quiet,
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 URL = f"http://127.0.0.1:{srv.server_address[1]}/v2/index.html"
 
-fails, reqs, state = [], [], {"code": None, "quota": True}
+fails, reqs, state = [], [], {"code": None, "quota": True, "busy": 0}
 def check(name, ok, info=""):
     print(("OK   " if ok else "PAD  ") + name + ("" if ok else f"  -> {info}"))
     if not ok: fails.append(name)
@@ -40,6 +40,9 @@ def api(route):
         return route.fulfill(headers=cors, content_type="application/json", body=json.dumps({"models": [{"name": "models/gemini-3.8-flash"}, {"name": "models/gemini-3.10-flash"}, {"name": "models/gemini-3.10-flash-lite"}]}))
     if r.url.endswith("/models"):
         return route.fulfill(headers=cors, content_type="application/json", body=json.dumps({"data": [{"id": "model-a"}, {"id": "model-b"}]}))
+    if "streamGenerateContent" in r.url and state["busy"]:
+        state["busy"] -= 1
+        return route.fulfill(status=503, headers=cors, content_type="application/json", body=json.dumps({"error": {"code": 503, "message": "This model is currently experiencing high demand."}}))
     if "streamGenerateContent" in r.url and "banana" in r.url:
         if state["quota"]:
             return route.fulfill(status=429, headers=cors, content_type="application/json", body=json.dumps({"error": {"code": 429, "message": "You exceeded your current quota. For more information on this error, head to: https://x.test", "details": ["x" * 4000]}}, indent=2))
@@ -173,6 +176,23 @@ with sync_playwright() as p:
     page.reload(); page.wait_for_selector("#input"); settle()
     page.click("#menuBtn"); settle(); page.click("#chats .chat .row"); settle()
     check("slika preživi ponovno otvaranje", page.locator(".made img").count() == 2); ctx.close()
+
+    # preopterećen model (503)
+    ctx, page, errors = new_page()
+    page.click("#setupBtn"); settle(); page.fill("#gKey", "g-tajni"); page.click("#saveBtn"); settle()
+    def busy(n, text):
+        state["busy"] = n; before = len(reqs); page.fill("#input", text); page.click("#sendBtn")
+        time.sleep(0.3); page.wait_for_function("()=>document.querySelector('#sendBtn').getAttribute('aria-label')==='Pošalji'", timeout=20000); time.sleep(0.3)
+        state["busy"] = 0
+        return [u.split("models/")[1].split(":")[0] for u, *_ in reqs[before:] if "streamGenerate" in u]
+    used = busy(1, "jedan")
+    check("503: isti model se pokuša ponovno", used == ["gemini-3.10-flash"] * 2 and page.locator(".err").count() == 0 and page.locator(".msg.bot .note").count() == 0, used)
+    used = busy(2, "dva")
+    check("503: zatim zamjenski model, uz napomenu", used[-1] == "gemini-3.10-flash-lite" and "preopterećen" in page.inner_text(".msg.bot:last-child .note"), used)
+    used = busy(9, "tri")
+    check("503: ako ništa ne radi, poruka na hrvatskom", len(used) == 4 and "preopterećen (503)" in page.inner_text(".err") and "demand" not in page.inner_text(".err"), used)
+    state["busy"] = 9; page.fill("#input", "stop"); page.click("#sendBtn"); time.sleep(0.6); page.click("#sendBtn"); time.sleep(0.5); state["busy"] = 0
+    check("503: čekanje se može zaustaviti", page.inner_text(".msg.bot:last-child .note") == "Zaustavljeno."); ctx.close()
 
     # uvoz ključeva iz prve verzije
     old = {"active": "gemini", "list": {"gemini": {"prov": "gemini", "key": "stari-g", "base": "x", "model": "auto"}}}
