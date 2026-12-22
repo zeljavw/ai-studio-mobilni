@@ -2,7 +2,7 @@
   python3 tools/gen_icons.py web                 -> icon-192.png, icon-512.png, icon-maskable-512.png
   python3 tools/gen_icons.py <mapa> --launcher   -> ic_launcher.png (192) za Android
 """
-import os, sys
+import math, os, sys
 from PIL import Image, ImageDraw
 
 
@@ -28,9 +28,32 @@ def icon(size, maskable):
     return img
 
 
+def icon_v2(size):
+    """V2: bijeli četverokraki bljesak na plavoj podlozi (unutar sigurne zone za maskable)."""
+    big = size * 4
+    img = Image.new("RGB", (big, big), (59, 91, 219))
+    d = ImageDraw.Draw(img)
+    def star(cx, cy, r):
+        pts = []
+        for i in range(400):
+            a = 2 * math.pi * i / 400
+            c, s = math.cos(a), math.sin(a)
+            pts.append((cx + r * math.copysign(abs(c) ** 3, c), cy + r * math.copysign(abs(s) ** 3, s)))
+        d.polygon(pts, fill=(255, 255, 255))
+    star(big * 0.47, big * 0.53, big * 0.30)
+    star(big * 0.69, big * 0.31, big * 0.11)
+    return img.resize((size, size), Image.LANCZOS)
+
+
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
-if "--launcher" in sys.argv:
+if "--v2" in sys.argv:
+    if "--launcher" in sys.argv:
+        icon_v2(192).save(os.path.join(out, "ic_launcher.png"))
+    else:
+        icon_v2(192).save(os.path.join(out, "icon-192.png"))
+        icon_v2(512).save(os.path.join(out, "icon-512.png"))
+elif "--launcher" in sys.argv:
     icon(192, False).save(os.path.join(out, "ic_launcher.png"))
 else:
     icon(192, False).save(os.path.join(out, "icon-192.png"))

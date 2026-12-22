@@ -41,10 +41,19 @@ jobs:
           cp package/esm/index.js web/wllama/index.js
           cp package/esm/wasm/wllama.wasm web/wllama/wllama.wasm
           cp package/LICENCE web/wllama/LICENSE.txt
+      - name: Čitač PDF-a za V2 (pdf.js)
+        run: |
+          npm pack pdfjs-dist@4.10.38
+          tar xzf pdfjs-dist-*.tgz
+          mkdir -p web/v2/vendor
+          cp package/build/pdf.min.mjs package/build/pdf.worker.min.mjs web/v2/vendor/
+          cp package/LICENSE web/v2/vendor/LICENSE-pdfjs.txt
+          rm -rf package
       - name: Ikone
         run: |
           pip install pillow
           python3 tools/gen_icons.py web
+          python3 tools/gen_icons.py web/v2 --v2
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -69,6 +78,7 @@ jobs:
         run: |
           pip install pillow
           python3 tools/gen_icons.py android/app/src/main/res/mipmap-xxxhdpi --launcher
+          python3 tools/gen_icons.py android/appv2/src/main/res/mipmap-xxxhdpi --v2 --launcher
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
@@ -77,11 +87,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: AI_Studio_apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/appv2/build/outputs/apk/debug/appv2-debug.apk
       - name: Objavi APK u Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk AI_Studio.apk
+          cp android/appv2/build/outputs/apk/debug/appv2-debug.apk AI_Studio_2.apk
           gh release delete apk-najnoviji --yes --cleanup-tag || true
-          gh release create apk-najnoviji AI_Studio.apk --title "AI Studio APK" --notes "Instalacijska datoteka za Android. Otvara web aplikaciju u Chromeu." --target ${{ github.sha }}
+          gh release create apk-najnoviji AI_Studio.apk AI_Studio_2.apk --title "AI Studio APK" --notes "Instalacijska datoteka za Android. Otvara web aplikaciju u Chromeu." --target ${{ github.sha }}

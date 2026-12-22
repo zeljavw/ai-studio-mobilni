@@ -52,3 +52,12 @@ Korisnik piše hrvatski; odgovaraj jednostavnim hrvatskim. Povezano: računalna 
 ## Nije provjereno
 - Pokretanje APK-a i stvarno učitavanje/brzina modela na pravom telefonu (WebGPU, memorija), instalacija na početni zaslon.
 - Prijenos razgovora s računala nije moguć (nema sinkronizacije).
+
+## AI Studio 2 (V2, prosinac 2026.)
+Korisnikov zahtjev: moderna zasebna aplikacija, samo vanjski API ključevi (bez lokalnog modela). V1 ostaje dok korisnik ne provjeri V2 na telefonu. Ovo je iznimka od ranijih pravila V1: u V2 se šalje čim korisnik pritisne "Pošalji" (nema kartice s pitanjem), postoje slike, dokumenti, glas i pretraga.
+- `web/v2/` (stranica …/ai-studio-mobilni/v2/): `app.js` sučelje, `api.js` pozivi (Gemini izvorni `streamGenerateContent`, druga usluga `/chat/completions`), `sw.js`, `style.css`. Koristi `../lib.js` (markdown, cleanMath, SYSTEM_PROMPT).
+- Usluge: Google Gemini (model "auto" = najnoviji flash) i jedna OpenAI-kompatibilna (Groq, OpenRouter, OpenAI…). Ključevi u localStorage `v2`; pri prvom pokretanju preuzimaju se iz V1 (`onlines`). Razgovori s privicima u IndexedDB `ai-studio-v2`.
+- Privitci: slike (smanjene na 1600 px), PDF (Gemini izravno; ostali dobivaju tekst preko pdf.js, koji izgradnja stavlja u `web/v2/vendor/`), tekstualne datoteke. Pretraga interneta samo Gemini (`google_search`). Glas: Web Speech API (hr-HR).
+- `android/appv2/`: paket `hr.aistudio.v2`, naziv "AI Studio 2"; APK `AI_Studio_2.apk` u istom izdanju `apk-najnoviji`.
+- Kod svake izmjene stranice povećaj zajedno: `APP_VERSION` (app.js), `meta app-version` i `?v=` (index.html), `VERSION` (sw.js).
+- Test: `python3 tests/test_v2.py` (lažne usluge). NEPROVJERENO: stvarni pozivi s pravim ključem, mikrofon i čitanje naglas na telefonu.

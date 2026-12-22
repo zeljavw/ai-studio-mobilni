@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="hr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="app-version" content="1">
+<meta name="theme-color" content="#ffffff">
+<title>AI Studio 2</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+  <symbol id="i-new" viewBox="0 0 24 24"><path d="M12 5H7a3 3 0 0 0-3 3v9a3 3 0 0 0 3 3h9a3 3 0 0 0 3-3v-5M18.5 3.5a2 2 0 0 1 2.8 2.8L13 14.600l-4 1 1-4z"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.200 3 14.800 0 18M12 3c-3 3.200-3 14.800 0 18"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
+  <symbol id="i-speak" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM16.500 9a4 4 0 0 1 0 6M19 6.500a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.300 6M20 4v7h-7"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M9 17h6"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.500"/><path d="m5 18 5-5 3 3 2-2 4 4"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.500"/></symbol>
+</svg>
+
+<header>
+  <button class="icon" id="menuBtn" aria-label="Razgovori"><svg><use href="#i-menu"/></svg></button>
+  <button id="modelBtn"><span id="modelName">Postavite ključ</span><svg><use href="#i-down"/></svg></button>
+  <button class="icon" id="newBtn" aria-label="Novi razgovor"><svg><use href="#i-new"/></svg></button>
+</header>
+
+<main id="scroll">
+  <div id="empty">
+    <h1>Kako vam mogu pomoći?</h1>
+    <div id="chips"></div>
+    <div id="setup" hidden><p>Za početak dodajte API ključ.</p><button class="primary" id="setupBtn">Dodaj ključ</button></div>
+  </div>
+  <div id="messages" aria-live="polite"></div>
+</main>
+
+<footer>
+  <div id="composer">
+    <div id="pending"></div>
+    <textarea id="input" rows="1" placeholder="Napišite poruku"></textarea>
+    <div class="bar">
+      <button class="icon" id="attachBtn" aria-label="Dodaj privitak"><svg><use href="#i-plus"/></svg></button>
+      <button class="pill" id="searchBtn" aria-pressed="false"><svg><use href="#i-globe"/></svg>Pretraga</button>
+      <span class="grow"></span>
+      <button class="icon" id="micBtn" aria-label="Govorni unos"><svg><use href="#i-mic"/></svg></button>
+      <button class="icon send" id="sendBtn" aria-label="Pošalji"><svg><use href="#i-send"/></svg></button>
+    </div>
+  </div>
+  <input type="file" id="fCamera" accept="image/*" capture="environment" hidden>
+  <input type="file" id="fImage" accept="image/*" multiple hidden>
+  <input type="file" id="fDoc" accept=".pdf,.txt,.md,.csv,.json,.xml,.html,.log,.py,.js,.ts,.java,.c,.cpp,.cs,.css,.srt,application/pdf,text/*" multiple hidden>
+</footer>
+
+<div id="shade" hidden></div>
+
+<aside id="drawer" class="panel" aria-label="Razgovori">
+  <input type="search" id="find" placeholder="Pretraži razgovore">
+  <div id="chats"></div>
+  <button class="row" id="settingsBtn"><svg><use href="#i-gear"/></svg>Postavke</button>
+</aside>
+
+<section id="attachSheet" class="panel sheet" aria-label="Privitak">
+  <button class="row" data-pick="fCamera"><svg><use href="#i-camera"/></svg>Fotografiraj</button>
+  <button class="row" data-pick="fImage"><svg><use href="#i-image"/></svg>Slika iz galerije</button>
+  <button class="row" data-pick="fDoc"><svg><use href="#i-file"/></svg>PDF ili tekstualni dokument</button>
+</section>
+
+<section id="modelSheet" class="panel sheet" aria-label="Model">
+  <div class="seg" id="serviceSeg"></div>
+  <input type="search" id="modelFind" placeholder="Pretraži ili upišite naziv modela">
+  <div id="modelList"></div>
+</section>
+
+<section id="settings" class="panel full" aria-label="Postavke">
+  <div class="title"><h2>Postavke</h2><button class="icon" data-close aria-label="Zatvori"><svg><use href="#i-x"/></svg></button></div>
+  <div class="scroll">
+    <h3>Google Gemini</h3>
+    <label>API ključ<input type="password" id="gKey" autocomplete="off"></label>
+    <h3>Druga usluga (OpenAI-kompatibilna)</h3>
+    <div class="presets"><button data-base="https://api.groq.com/openai/v1" data-name="Groq">Groq</button><button data-base="https://openrouter.ai/api/v1" data-name="OpenRouter">OpenRouter</button><button data-base="https://api.openai.com/v1" data-name="OpenAI">OpenAI</button></div>
+    <label>Naziv<input id="oName" placeholder="npr. Groq"></label>
+    <label>Adresa<input id="oBase" inputmode="url" placeholder="https://…/v1"></label>
+    <label>API ključ<input type="password" id="oKey" autocomplete="off"></label>
+    <div class="actions"><button class="primary" id="saveBtn">Spremi</button><button id="forgetBtn">Obriši ključeve</button></div>
+    <p class="hint">Ključevi ostaju na ovom telefonu. Poruke i privitke šalje se izravno odabranoj usluzi.</p>
+    <h3>Izgled</h3>
+    <div class="seg" id="themeSeg"><button data-theme="auto">Kao telefon</button><button data-theme="light">Svijetli</button><button data-theme="dark">Tamni</button></div>
+    <h3>Upute za AI</h3>
+    <label>Dodatne upute (neobavezno)<textarea id="extra" rows="3" placeholder="npr. Odgovaraj kratko."></textarea></label>
+    <p class="hint" id="version"></p>
+  </div>
+</section>
+
+<div id="toast" role="status"></div>
+<script type="module" src="app.js?v=1"></script>
+</body>
+</html>
